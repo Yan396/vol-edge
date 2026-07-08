@@ -1,0 +1,10 @@
+fastapi
+uvicorn[standard]
+yfinance
+arch
+numpy
+scipy
+pandas
+ib_insync
+requests
+python-dotenv

@@ -1,0 +1,186 @@
+from __future__ import annotations
+
+import asyncio
+import json
+import os
+import sys
+from datetime import datetime
+from pathlib import Path
+from typing import Any
+
+
+ROOT = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(ROOT))
+
+from backend import main as api  # noqa: E402
+
+
+PUBLIC_DATA_DIR = ROOT / "frontend" / "public" / "data"
+
+
+def truthy(value: Any, default: bool = False) -> bool:
+    if value is None:
+        return default
+    if isinstance(value, bool):
+        return value
+    return str(value).strip().lower() in {"1", "true", "yes", "on"}
+
+
+def env_float(name: str, default: float) -> float:
+    raw = os.getenv(name)
+    if raw is None or raw.strip() == "":
+        return default
+    try:
+        return float(raw)
+    except ValueError:
+        return default
+
+
+def env_int(name: str, default: int) -> int:
+    raw = os.getenv(name)
+    if raw is None or raw.strip() == "":
+        return default
+    try:
+        return int(raw)
+    except ValueError:
+        return default
+
+
+def env_tickers() -> list[str]:
+    raw = os.getenv("VOL_EDGE_TICKERS", "")
+    if raw.strip():
+        tickers = [x.strip().upper() for x in raw.replace(";", ",").split(",")]
+        return [x for x in tickers if x]
+    return api.load_watchlist()
+
+
+def write_json(path: Path, data: Any) -> None:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(json.dumps(data, ensure_ascii=False, indent=2), encoding="utf-8")
+
+
+def read_json(path: Path, default: Any) -> Any:
+    try:
+        return json.loads(path.read_text(encoding="utf-8"))
+    except Exception:
+        return default
+
+
+def read_text_if_exists(path: Path) -> str | None:
+    try:
+        return path.read_text(encoding="utf-8")
+    except FileNotFoundError:
+        return None
+
+
+def restore_text(path: Path, value: str | None) -> None:
+    if value is None:
+        try:
+            path.unlink()
+        except FileNotFoundError:
+            pass
+        return
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(value, encoding="utf-8")
+
+
+def public_settings(settings: dict[str, Any]) -> dict[str, Any]:
+    out = dict(settings)
+    out["feishu_webhook"] = ""
+    out["ibkr_enabled"] = False
+    out["ibkr_host"] = ""
+    out["ibkr_port"] = 0
+    out["ibkr_client_id"] = 0
+    return out
+
+
+async def run() -> None:
+    tickers = env_tickers()
+    if not tickers:
+        raise SystemExit("VOL_EDGE_TICKERS/watchlist is empty")
+
+    webhook = (
+        os.getenv("VOL_EDGE_FEISHU_WEBHOOK")
+        or os.getenv("FEISHU_WEBHOOK")
+        or ""
+    ).strip()
+
+    original_settings = api.load_settings()
+    original_watchlist = api.load_watchlist()
+    data_snapshots = {
+        name: read_text_if_exists(ROOT / "backend" / "data" / name)
+        for name in ("cache.json", "scan_history.json", "momentum_history.json")
+    }
+    restore_local_state = not truthy(os.getenv("GITHUB_ACTIONS"))
+
+    settings = dict(original_settings)
+    settings.update(
+        {
+            "ibkr_enabled": False,
+            "sell_threshold": env_float("VOL_EDGE_SELL_THRESHOLD", float(settings.get("sell_threshold", 5.0))),
+            "buy_threshold": env_float("VOL_EDGE_BUY_THRESHOLD", float(settings.get("buy_threshold", -5.0))),
+            "earnings_buffer_days": env_int(
+                "VOL_EDGE_EARNINGS_BUFFER_DAYS", int(settings.get("earnings_buffer_days", 7))
+            ),
+            "forecast_horizon": env_int(
+                "VOL_EDGE_FORECAST_HORIZON", int(settings.get("forecast_horizon", 12))
+            ),
+            "portfolio_size": env_float(
+                "VOL_EDGE_PORTFOLIO_SIZE", float(settings.get("portfolio_size", 100000.0))
+            ),
+            "feishu_webhook": webhook,
+            "scan_push_enabled": truthy(
+                os.getenv("VOL_EDGE_SCAN_PUSH_ENABLED"),
+                bool(settings.get("scan_push_enabled", False)),
+            ),
+            "iv_a_push_enabled": truthy(
+                os.getenv("VOL_EDGE_IV_A_PUSH_ENABLED"),
+                bool(webhook) or bool(settings.get("iv_a_push_enabled", False)),
+            ),
+            "alert_mode": False,
+        }
+    )
+
+    try:
+        api.save_settings(settings)
+        api.save_watchlist(tickers)
+
+        scan = await api.run_parallel_scan(tickers, use_ibkr=False, persist_cache=True)
+        scan["is_stale"] = False
+
+        PUBLIC_DATA_DIR.mkdir(parents=True, exist_ok=True)
+        write_json(PUBLIC_DATA_DIR / "cache.json", scan)
+        write_json(PUBLIC_DATA_DIR / "watchlist.json", tickers)
+        write_json(PUBLIC_DATA_DIR / "settings_public.json", public_settings(settings))
+
+        for name in ("scan_history.json", "momentum_history.json"):
+            src = ROOT / "backend" / "data" / name
+            write_json(PUBLIC_DATA_DIR / name, read_json(src, [] if name.startswith("scan") else {}))
+
+        write_json(
+            PUBLIC_DATA_DIR / "manifest.json",
+            {
+                "generated_at": datetime.now().isoformat(),
+                "source": "github_actions" if os.getenv("GITHUB_ACTIONS") else "local",
+                "tickers": tickers,
+                "count": len(scan.get("signals", [])),
+                "scanned_at": scan.get("scanned_at", ""),
+                "feishu_iv_a_enabled": bool(settings.get("iv_a_push_enabled") and webhook),
+                "feishu_scan_enabled": bool(settings.get("scan_push_enabled") and webhook),
+            },
+        )
+    finally:
+        if restore_local_state:
+            api.save_settings(original_settings)
+            api.save_watchlist(original_watchlist)
+            for name, text in data_snapshots.items():
+                restore_text(ROOT / "backend" / "data" / name, text)
+
+    print(
+        f"Generated static Vol Edge data for {len(tickers)} tickers; "
+        f"scan rows={len(scan.get('signals', []))}; scanned_at={scan.get('scanned_at', '')}"
+    )
+
+
+if __name__ == "__main__":
+    asyncio.run(run())

@@ -1,0 +1,317 @@
+import axios from 'axios'
+import { API_BASE, STATIC_DATA_BASE, STATIC_DATA_MODE } from './config'
+import type {
+  AppSettings,
+  EarningsPlayData,
+  MomentumBuyData,
+  MomentumHistoryPoint,
+  ScanResult,
+  VolSignal,
+} from './types'
+
+const client = axios.create({ baseURL: API_BASE })
+export const isStaticDataMode = STATIC_DATA_MODE
+
+const staticSettings: AppSettings = {
+  ibkr_enabled: false,
+  ibkr_host: '127.0.0.1',
+  ibkr_port: 4002,
+  ibkr_client_id: 12,
+  sell_threshold: 5,
+  buy_threshold: -5,
+  earnings_buffer_days: 7,
+  forecast_horizon: 12,
+  portfolio_size: 100000,
+  feishu_webhook: '',
+  scan_push_enabled: false,
+  iv_a_push_enabled: true,
+  alert_mode: false,
+  alert_sensitivity: 'flip_only',
+  last_alert_sent: '',
+  watchlist: [],
+}
+
+function staticUrl(file: string) {
+  return `${STATIC_DATA_BASE.replace(/\/$/, '')}/${file.replace(/^\//, '')}`
+}
+
+async function readStaticJson<T>(file: string, fallback?: T): Promise<T> {
+  const res = await fetch(staticUrl(file), { cache: 'no-store' })
+  if (!res.ok) {
+    if (fallback !== undefined) return fallback
+    throw new Error(`Static data missing: ${file}`)
+  }
+  return (await res.json()) as T
+}
+
+function emptySignal(ticker: string): VolSignal {
+  return {
+    ticker: ticker.toUpperCase(),
+    price: 0,
+    atm_iv: null,
+    ivr: null,
+    ivp: null,
+    momentum_score: 50,
+    iv_grade: 'N/A',
+    expected_move_pct: 0,
+    expected_move_dollar: 0,
+    straddle_cost_pct: 0,
+    straddle_cost_dollar: 0,
+    breakeven_up: 0,
+    breakeven_down: 0,
+    garch_rv: 0,
+    spread_iv_rv: 0,
+    vix_baseline: 0,
+    net_edge: 0,
+    signal: 'NO_DATA',
+    kelly_f: 0,
+    half_kelly: 0,
+    ou_multiplier: 0,
+    final_size_pct: 0,
+    skew_25d: 0,
+    days_to_earnings: null,
+    earnings_flag: false,
+    expiry: '',
+    persistence: 0,
+    iv_source: 'static',
+    timestamp: '',
+    notes: ['STATIC_DATA_NOT_FOUND'],
+  }
+}
+
+export async function fetchCachedScan(): Promise<ScanResult> {
+  if (STATIC_DATA_MODE) {
+    return readStaticJson<ScanResult>('cache.json', {
+      signals: [],
+      vix_baseline: 0,
+      scanned_at: '',
+      count: 0,
+      is_stale: true,
+      market_open: false,
+    })
+  }
+  const { data } = await client.get<ScanResult>('/api/scan/cached')
+  return data
+}
+
+export async function runFullScan(tickers?: string[]): Promise<ScanResult> {
+  if (STATIC_DATA_MODE) return fetchCachedScan()
+  const params = tickers?.length ? { tickers: tickers.join(',') } : {}
+  const { data } = await client.get<ScanResult>('/api/scan', { params, timeout: 120000 })
+  return data
+}
+
+export async function fetchTicker(symbol: string): Promise<VolSignal> {
+  if (STATIC_DATA_MODE) {
+    const cached = await fetchCachedScan()
+    return (
+      cached.signals.find((row) => row.ticker.toUpperCase() === symbol.toUpperCase()) ??
+      emptySignal(symbol)
+    )
+  }
+  const { data } = await client.get<VolSignal>(`/api/ticker/${encodeURIComponent(symbol)}`, {
+    timeout: 120000,
+  })
+  return data
+}
+
+export async function fetchVolSeries(symbol: string, days = 30) {
+  if (STATIC_DATA_MODE) {
+    const sig = await fetchTicker(symbol)
+    const date = (sig.iv_timestamp || sig.timestamp || new Date().toISOString()).slice(0, 10)
+    return {
+      dates: [date],
+      atm_iv: [sig.atm_iv ?? 0],
+      garch_rv: [sig.garch_rv ?? 0],
+      iv_note: 'static_latest_scan',
+    }
+  }
+  const { data } = await client.get<{
+    dates: string[]
+    atm_iv: number[]
+    garch_rv: number[]
+    iv_note: string
+  }>(`/api/ticker/${encodeURIComponent(symbol)}/vol_series`, { params: { days } })
+  return data
+}
+
+export async function fetchEdgeHistory(symbol: string, limit = 20) {
+  if (STATIC_DATA_MODE) {
+    const hist = await readStaticJson<
+      { scanned_at?: string; by_ticker?: Record<string, { net_edge?: number | null; signal?: string }> }[]
+    >('scan_history.json', [])
+    const sym = symbol.toUpperCase()
+    const points = hist
+      .filter((entry) => entry.by_ticker?.[sym])
+      .map((entry) => ({
+        scanned_at: entry.scanned_at || '',
+        net_edge: entry.by_ticker?.[sym]?.net_edge ?? null,
+        signal: entry.by_ticker?.[sym]?.signal,
+      }))
+      .slice(-limit)
+    return { ticker: sym, points }
+  }
+  const { data } = await client.get<{
+    ticker: string
+    points: { scanned_at: string; net_edge: number | null; signal?: string }[]
+  }>(`/api/ticker/${encodeURIComponent(symbol)}/edge_history`, { params: { limit } })
+  return data
+}
+
+export async function getWatchlistApi(): Promise<string[]> {
+  if (STATIC_DATA_MODE) {
+    const raw = await readStaticJson<string[] | { tickers?: string[] }>('watchlist.json', [])
+    if (Array.isArray(raw)) return raw
+    if (Array.isArray(raw.tickers)) return raw.tickers
+    const cached = await fetchCachedScan()
+    return cached.signals.map((row) => row.ticker)
+  }
+  const { data } = await client.get<{ tickers: string[] }>('/api/watchlist')
+  return data.tickers
+}
+
+export async function saveWatchlistApi(tickers: string[]) {
+  if (STATIC_DATA_MODE) return tickers.map((t) => t.trim().toUpperCase()).filter(Boolean)
+  const { data } = await client.post<{ tickers: string[] }>('/api/watchlist', { tickers })
+  return data.tickers
+}
+
+export async function addTickerApi(ticker: string) {
+  if (STATIC_DATA_MODE) {
+    const cur = await getWatchlistApi()
+    return Array.from(new Set([...cur, ticker.trim().toUpperCase()].filter(Boolean))).sort()
+  }
+  const { data } = await client.post<{ tickers: string[] }>('/api/watchlist/add', { ticker })
+  return data.tickers
+}
+
+export async function removeTickerApi(symbol: string) {
+  if (STATIC_DATA_MODE) {
+    const cur = await getWatchlistApi()
+    return cur.filter((t) => t.toUpperCase() !== symbol.toUpperCase())
+  }
+  const { data } = await client.delete<{ tickers: string[] }>(
+    `/api/watchlist/${encodeURIComponent(symbol)}`,
+  )
+  return data.tickers
+}
+
+export async function getSettingsApi(): Promise<AppSettings> {
+  if (STATIC_DATA_MODE) {
+    const [settings, watchlist] = await Promise.all([
+      readStaticJson<Partial<AppSettings>>('settings_public.json', {}),
+      getWatchlistApi().catch(() => []),
+    ])
+    return { ...staticSettings, ...settings, feishu_webhook: '', watchlist }
+  }
+  const { data } = await client.get<AppSettings>('/api/settings')
+  return data
+}
+
+export async function saveSettingsApi(partial: Partial<AppSettings>) {
+  if (STATIC_DATA_MODE) {
+    const cur = await getSettingsApi()
+    return { ...cur, ...partial, feishu_webhook: '' }
+  }
+  const { data } = await client.post<AppSettings>('/api/settings', partial)
+  return data
+}
+
+export async function getMarketStatusApi(): Promise<{
+  market_open: boolean
+  timezone: string
+  hours: string
+}> {
+  if (STATIC_DATA_MODE) {
+    const cached = await fetchCachedScan()
+    return {
+      market_open: Boolean(cached.market_open),
+      timezone: 'America/New_York',
+      hours: 'Mon-Fri 09:30-16:00 ET',
+    }
+  }
+  const { data } = await client.get('/api/market-status')
+  return data
+}
+
+export async function checkAlertsApi(): Promise<{
+  sent: number
+  checked: number
+  reason?: string
+  last_alert_sent?: string
+}> {
+  if (STATIC_DATA_MODE) return { sent: 0, checked: 0, reason: 'static_mode' }
+  const { data } = await client.post('/api/alerts/check')
+  return data
+}
+
+export async function fetchEarningsPlay(symbol: string): Promise<EarningsPlayData> {
+  if (STATIC_DATA_MODE) {
+    const sig = await fetchTicker(symbol)
+    return {
+      eligible: Boolean(sig.earnings_flag && (sig.days_to_earnings ?? 999) <= 7),
+      ticker: symbol.toUpperCase(),
+      days_to_earnings: sig.days_to_earnings,
+      reason: 'Static Netlify snapshot includes scan rows only.',
+    }
+  }
+  const { data } = await client.get<EarningsPlayData>(
+    `/api/ticker/${encodeURIComponent(symbol)}/earnings-play`,
+    { timeout: 120000 },
+  )
+  return data
+}
+
+export async function fetchMomentumBuy(symbol: string): Promise<MomentumBuyData> {
+  if (STATIC_DATA_MODE) {
+    const sig = await fetchTicker(symbol)
+    return {
+      ticker: symbol.toUpperCase(),
+      iv_grade: sig.iv_grade || 'N/A',
+      iv_color: String(sig.iv_grade || '').startsWith('A') ? 'teal' : 'gray',
+      iv_advice: 'Static snapshot from the latest GitHub Actions scan.',
+      ivr: sig.ivr ?? 0,
+      ivp: sig.ivp ?? 0,
+      atm_iv: sig.atm_iv ?? 0,
+      momentum_score: sig.momentum_score ?? 50,
+      direction: 'NEUTRAL',
+      rsi: 0,
+      mom_5d: 0,
+      mom_20d: 0,
+      macd_hist: 0,
+      macd_cross: 'bearish',
+      vol_ratio: 1,
+      iv_score: sig.ivr == null ? 0 : Math.max(0, 100 - sig.ivr),
+      entry_score: sig.momentum_score ?? 50,
+      entry_rating: 'Snapshot only',
+      strategy_suggestion: 'Open the local backend for live per-ticker momentum analysis.',
+      strategy_color: 'gray',
+      recommended_dte: 30,
+      call_strike: 0,
+      put_strike: 0,
+      strike_note: 'Static mode does not recompute strikes.',
+      option_cost_pct: 0,
+      option_cost_dollar: 0,
+    }
+  }
+  const { data } = await client.get<MomentumBuyData>(
+    `/api/ticker/${encodeURIComponent(symbol)}/momentum-buy`,
+    { timeout: 120000 },
+  )
+  return data
+}
+
+export async function fetchMomentumHistory(symbol: string, limit = 20): Promise<{
+  ticker: string
+  points: MomentumHistoryPoint[]
+}> {
+  if (STATIC_DATA_MODE) {
+    const sym = symbol.toUpperCase()
+    const hist = await readStaticJson<Record<string, MomentumHistoryPoint[]>>('momentum_history.json', {})
+    return { ticker: sym, points: (hist[sym] || []).slice(-limit) }
+  }
+  const { data } = await client.get(`/api/momentum-history/${encodeURIComponent(symbol)}`, {
+    params: { limit },
+  })
+  return data
+}

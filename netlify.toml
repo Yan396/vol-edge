@@ -1,0 +1,17 @@
+[build]
+  publish = "frontend/dist"
+  command = "npm ci --prefix frontend && npm run build --prefix frontend"
+
+[build.environment]
+  NODE_VERSION = "20"
+  VITE_STATIC_DATA = "true"
+
+[[redirects]]
+  from = "/*"
+  to = "/index.html"
+  status = 200
+
+[[headers]]
+  for = "/data/*.json"
+  [headers.values]
+    Cache-Control = "no-cache, no-store, must-revalidate"

@@ -1,0 +1,144 @@
+# Volatility Edge Dashboard
+
+Local full-stack web app for options vol edge analysis (IV vs GARCH forecast RV) with a Variance Risk Premium-style framing: dynamic VIX baseline, Kelly-style sizing, skew and earnings flags.
+
+## Prerequisites
+
+- Python **3.10+** (3.11 recommended; use `py -m` on Windows if `python` is not on `PATH`)
+- Node.js **18+** and npm
+
+## Backend setup
+
+From the `vol-edge-dashboard` folder:
+
+```powershell
+pip install -r backend/requirements.txt
+```
+
+Or:
+
+```powershell
+py -m pip install -r backend/requirements.txt
+```
+
+Start the API (port **8000**):
+
+```powershell
+py -m uvicorn backend.main:app --reload --host 127.0.0.1 --port 8000
+```
+
+On Unix/macOS where `python` resolves correctly:
+
+```bash
+uvicorn backend.main:app --reload --host 127.0.0.1 --port 8000
+```
+
+Data files (created automatically if missing):
+
+- `backend/data/watchlist.json` — ticker list
+- `backend/data/cache.json` — last full scan
+- `backend/data/settings.json` — UI / scanner thresholds / Feishu webhook / IBKR host
+- `backend/data/scan_history.json` — rolling history for net-edge chart (last 50 scans)
+
+### IBKR mode
+
+1. Run IB Gateway or TWS with API enabled (default live port **7496**, paper **7497**).
+2. In the app **Settings** drawer, enable **IBKR mode** and set host/port to match.
+3. If the gateway is down, the scanner falls back to **yfinance** IV; the UI marks yfinance-sourced rows with a small **[yf]** hint where applicable.
+
+## Frontend setup
+
+```powershell
+cd frontend
+npm install
+npm run dev
+```
+
+Vite serves on **http://localhost:5173** and proxies `/api` to **http://127.0.0.1:8000**.
+
+## Quick API checks
+
+```powershell
+Invoke-WebRequest http://127.0.0.1:8000/api/watchlist -UseBasicParsing
+Invoke-WebRequest http://127.0.0.1:8000/api/scan/cached -UseBasicParsing
+```
+
+## Metrics glossary
+
+| Metric | Meaning |
+|--------|--------|
+| **ATM IV** | Market implied volatility at-the-money (annualized %), from options chain (IBKR or yfinance). |
+| **GARCH RV** | Model forecast of realized volatility (GJR-GARCH where possible; annualized %). |
+| **IV − RV** | Raw spread between implied and model RV. |
+| **Net edge** | `(IV − RV) − VIX baseline`. Positive values tilt toward **sell vol** (per configured threshold); negative toward **buy vol**. |
+| **Half Kelly** | Half-Kelly style suggested risk scale as % of portfolio (simplified proxy). |
+| **OU multiplier** | Mean-reversion dampener: trims size when the IV−RV spread looks extreme vs a simple z-score grid. |
+| **25Δ skew** | Proxy using OTM put vs call IV — put-heavy vs call-heavy flow bias. |
+| **Persistence (α+β)** | GARCH sum; higher values mean shocks decay more slowly (use as a rough “memory” read, not a trade signal alone). |
+
+## Yahoo Finance rate limits
+
+If **Price** and **ATM IV** show as **0** while **GARCH RV** still has numbers, you are almost certainly hitting Yahoo’s **Too Many Requests (429)** throttle. The backend now **scans tickers one-by-one with short pauses** and **retries with backoff** on rate limits. If it still happens: wait a few minutes, reduce the watchlist size, or switch **IBKR mode** for IV/spot when the gateway is running.
+
+## Charts note
+
+Historical ATM IV time series is not freely available per ticker in this stack. The detail chart shows **current ATM IV level** as a flat series across dates alongside **GARCH conditional volatility** path from a single fit — useful for shape, not for true historical IV carry.
+
+## License
+
+Use at your own risk. Not financial advice.
+
+## Deploy to Railway (Backend)
+
+1. Push code to GitHub.
+2. Go to [railway.app](https://railway.app) -> New Project -> Deploy from GitHub.
+3. Select your repo, set root directory to `backend`.
+4. Add environment variable: `FRONTEND_URL=https://your-vercel-url.vercel.app`.
+5. Railway auto-detects Python and deploys automatically.
+6. Copy your Railway URL (for example `https://vol-edge.railway.app`).
+
+## Deploy to Vercel (Frontend)
+
+1. Go to [vercel.com](https://vercel.com) -> New Project -> Import GitHub repo.
+2. Set root directory to `frontend`.
+3. Add environment variable:
+   `VITE_API_URL=https://vol-edge.railway.app` (your Railway URL).
+4. Deploy and get your URL (for example `https://vol-edge.vercel.app`).
+
+## Access from any device
+
+Open your deployed frontend URL (for example `https://vol-edge.vercel.app`) on phone, iPad, or any browser.
+
+## IBKR Mode (home computer only)
+
+- Run locally: `uvicorn backend.main:app --reload`
+- Toggle IBKR on in Settings (only works on local network)
+- Cloud version always uses yfinance mode
+
+## Deploy to Netlify with GitHub Actions
+
+This repo supports a static Netlify deployment:
+
+- Netlify hosts the Vite frontend from `frontend/dist`.
+- GitHub Actions runs the Python scanner on a weekday cron.
+- The scanner writes `frontend/public/data/*.json` before the frontend build.
+- The Netlify page reads `/data/cache.json` in static mode.
+- Feishu IV Grade A pushes are sent from GitHub Actions when `VOL_EDGE_FEISHU_WEBHOOK` is configured.
+
+Required GitHub repository secrets:
+
+- `NETLIFY_AUTH_TOKEN`
+- `NETLIFY_SITE_ID`
+- `VOL_EDGE_FEISHU_WEBHOOK` (optional, for Feishu pushes)
+
+Optional GitHub repository variable:
+
+- `VOL_EDGE_TICKERS` (example: `GOOG,AMD,META,MSFT,NVDA,TSLA,AAPL,AMZN`)
+
+Manual run:
+
+```powershell
+python scripts/generate_static_data.py
+cd frontend
+npm run build
+```
