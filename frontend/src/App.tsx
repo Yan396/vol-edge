@@ -1,4 +1,4 @@
-import { ArrowLeft, AlertTriangle } from 'lucide-react'
+import { ArrowLeft, AlertTriangle, LayoutGrid } from 'lucide-react'
 import { useCallback, useEffect, useMemo, useState } from 'react'
 import {
   CartesianGrid,
@@ -310,6 +310,15 @@ export default function App() {
 
   return (
     <div className="mx-auto max-w-[1400px] px-4 py-6">
+      <div className="mb-3 flex justify-end">
+        <a
+          href="https://project-index-jul-2026.netlify.app"
+          className="inline-flex items-center gap-2 rounded border border-white/[0.08] bg-white/[0.03] px-3 py-1.5 font-mono text-xs text-gray-300 transition-colors hover:border-accent/40 hover:text-accent"
+        >
+          <LayoutGrid className="h-3.5 w-3.5" />
+          Project Index
+        </a>
+      </div>
       {connectionError && (
         <div className="mb-4 flex items-center justify-between rounded-lg border border-amber-500/30 bg-amber-500/10 px-4 py-2 text-sm text-amber-100">
           <span>{connectionError}</span>
