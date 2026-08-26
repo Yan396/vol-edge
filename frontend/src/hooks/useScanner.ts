@@ -66,8 +66,11 @@ export function useScanner(): UseScannerReturn {
         savedAt?: string
       }
       if (!parsed.signals || !parsed.scanned_at) return
+      const scanTime = Date.parse(parsed.scanned_at)
+      const savedTime = Date.parse(parsed.savedAt || '')
+      const freshnessTime = Number.isFinite(scanTime) ? scanTime : savedTime
       const ageMinutes =
-        (Date.now() - new Date(parsed.savedAt || parsed.scanned_at).getTime()) / 60000
+        Number.isFinite(freshnessTime) ? (Date.now() - freshnessTime) / 60000 : Infinity
       setSignals(parsed.signals)
       setLastScanned(parsed.scanned_at)
       setVixBaseline(parsed.vix_baseline ?? 0)
@@ -119,7 +122,7 @@ export function useScanner(): UseScannerReturn {
       setSignals(nextSignals)
       setLastScanned(data.scanned_at || null)
       setVixBaseline(data.vix_baseline ?? 0)
-      setIsStale(false)
+      setIsStale(Boolean((data as { is_stale?: boolean }).is_stale))
       if (typeof data.market_open === 'boolean') setMarketOpen(data.market_open)
       saveScanToStorage({
         signals: nextSignals,
@@ -174,6 +177,13 @@ export function useScanner(): UseScannerReturn {
     void loadCached()
     void refreshMarketStatus()
   }, [loadCached, refreshMarketStatus, restoreFromStorage])
+
+  useEffect(() => {
+    const statusTimer = setInterval(() => {
+      void refreshMarketStatus()
+    }, 60000)
+    return () => clearInterval(statusTimer)
+  }, [refreshMarketStatus])
 
   useEffect(() => {
     if (timerRef.current) {

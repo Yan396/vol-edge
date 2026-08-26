@@ -1,4 +1,4 @@
-import { ArrowLeft, AlertTriangle, LayoutGrid } from 'lucide-react'
+import { ArrowLeft, AlertTriangle, Clock3, LayoutGrid } from 'lucide-react'
 import { useCallback, useEffect, useMemo, useState } from 'react'
 import {
   CartesianGrid,
@@ -331,14 +331,23 @@ export default function App() {
       {isStale && view === 'scan' && signals.length > 0 && (
         <div className="mb-4 flex items-center gap-2 rounded-lg border border-amber-500/25 bg-amber-500/5 px-4 py-2 text-sm text-amber-100">
           <AlertTriangle className="h-4 w-4 shrink-0" />
-          Data may be stale (older than 30 minutes). Run a fresh scan.
+          {api.isStaticDataMode
+            ? 'Hosted scan is older than 30 minutes — figures are from the latest scheduled snapshot.'
+            : 'Data may be stale (older than 30 minutes). Run a fresh scan.'}
+        </div>
+      )}
+
+      {marketOpen === true && (
+        <div className="mb-4 flex items-center gap-2 rounded-lg border border-emerald-500/30 bg-emerald-500/[0.08] px-4 py-2 text-sm text-emerald-100">
+          <Clock3 className="h-4 w-4 shrink-0" />
+          Market open · Regular session 09:30–16:00 ET
         </div>
       )}
 
       {marketOpen === false && (
         <div className="mb-4 flex items-center gap-2 rounded-lg border border-yellow-500/35 bg-yellow-500/10 px-4 py-2 text-sm text-yellow-100">
           <AlertTriangle className="h-4 w-4 shrink-0" />
-          ⚠️ Market closed — IV data is stale (last close snapshot)
+          Market closed · Regular session Mon–Fri 09:30–16:00 ET
         </div>
       )}
 

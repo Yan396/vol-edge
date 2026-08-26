@@ -4,7 +4,7 @@ import asyncio
 import json
 import os
 import sys
-from datetime import datetime
+from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
 
@@ -146,6 +146,7 @@ async def run() -> None:
         api.save_watchlist(tickers)
 
         scan = await api.run_parallel_scan(tickers, use_ibkr=False, persist_cache=True)
+        scan["scanned_at"] = datetime.now(timezone.utc).isoformat()
         scan["is_stale"] = False
 
         PUBLIC_DATA_DIR.mkdir(parents=True, exist_ok=True)
@@ -160,7 +161,7 @@ async def run() -> None:
         write_json(
             PUBLIC_DATA_DIR / "manifest.json",
             {
-                "generated_at": datetime.now().isoformat(),
+                "generated_at": datetime.now(timezone.utc).isoformat(),
                 "source": "github_actions" if os.getenv("GITHUB_ACTIONS") else "local",
                 "tickers": tickers,
                 "count": len(scan.get("signals", [])),

@@ -1,5 +1,6 @@
 import axios from 'axios'
 import { API_BASE, STATIC_DATA_BASE, STATIC_DATA_MODE } from './config'
+import { isUsMarketOpenAt, US_MARKET_TIME_ZONE } from './marketHours'
 import type {
   AppSettings,
   EarningsPlayData,
@@ -44,6 +45,30 @@ async function readStaticJson<T>(file: string, fallback?: T): Promise<T> {
   return (await res.json()) as T
 }
 
+function normalizeStaticTimestamp(value: string | undefined): string | undefined {
+  if (!value || !/[T ]/.test(value) || /(?:Z|[+-]\d{2}:?\d{2})$/i.test(value)) return value
+  return `${value}Z`
+}
+
+function withLiveStaticStatus(cached: ScanResult): ScanResult {
+  const scannedAt = normalizeStaticTimestamp(cached.scanned_at) || ''
+  const scannedAtMs = Date.parse(scannedAt)
+  const ageMs = Date.now() - scannedAtMs
+  const signals = cached.signals.map((signal) => ({
+    ...signal,
+    timestamp: normalizeStaticTimestamp(signal.timestamp) || '',
+    iv_timestamp: normalizeStaticTimestamp(signal.iv_timestamp),
+  }))
+
+  return {
+    ...cached,
+    signals,
+    scanned_at: scannedAt,
+    market_open: isUsMarketOpenAt(),
+    is_stale: !Number.isFinite(scannedAtMs) || ageMs > 30 * 60 * 1000,
+  }
+}
+
 function emptySignal(ticker: string): VolSignal {
   return {
     ticker: ticker.toUpperCase(),
@@ -81,7 +106,7 @@ function emptySignal(ticker: string): VolSignal {
 
 export async function fetchCachedScan(): Promise<ScanResult> {
   if (STATIC_DATA_MODE) {
-    return readStaticJson<ScanResult>('cache.json', {
+    const cached = await readStaticJson<ScanResult>('cache.json', {
       signals: [],
       vix_baseline: 0,
       scanned_at: '',
@@ -89,6 +114,7 @@ export async function fetchCachedScan(): Promise<ScanResult> {
       is_stale: true,
       market_open: false,
     })
+    return withLiveStaticStatus(cached)
   }
   const { data } = await client.get<ScanResult>('/api/scan/cached')
   return data
@@ -223,10 +249,9 @@ export async function getMarketStatusApi(): Promise<{
   hours: string
 }> {
   if (STATIC_DATA_MODE) {
-    const cached = await fetchCachedScan()
     return {
-      market_open: Boolean(cached.market_open),
-      timezone: 'America/New_York',
+      market_open: isUsMarketOpenAt(),
+      timezone: US_MARKET_TIME_ZONE,
       hours: 'Mon-Fri 09:30-16:00 ET',
     }
   }
