@@ -56,13 +56,22 @@ def main() -> None:
     revision = int(cloud.get("revision") or 0)
     current_revision = current.get("cloud_revision")
     changed = current_revision is None or int(current_revision or 0) != revision
-    scan_required = truthy(os.getenv("VOL_EDGE_FORCE_SCAN")) or changed
+    alert_mode = settings.get("alert_mode") is not False
+    push_routine = truthy(os.getenv("VOL_EDGE_PUSH_ROUTINE"))
+    scan_required = truthy(os.getenv("VOL_EDGE_FORCE_SCAN")) or changed or alert_mode
 
     write_output("tickers", ",".join(tickers))
     write_output("cloud_revision", str(revision))
     write_output("scan_required", "true" if scan_required else "false")
-    write_output("scan_push_enabled", "true" if bool(settings.get("scan_push_enabled", False)) else "false")
-    write_output("iv_a_push_enabled", "false" if settings.get("iv_a_push_enabled") is False else "true")
+    write_output(
+        "scan_push_enabled",
+        "true" if push_routine and bool(settings.get("scan_push_enabled", False)) else "false",
+    )
+    write_output(
+        "iv_a_push_enabled",
+        "true" if push_routine and settings.get("iv_a_push_enabled") is not False else "false",
+    )
+    write_output("alert_mode", "true" if alert_mode else "false")
 
 
 if __name__ == "__main__":

@@ -1,7 +1,7 @@
 import { X } from 'lucide-react'
 import { useState } from 'react'
 import type { AppSettings } from '../types'
-import { getCloudAdminKey, isStaticDataMode } from '../api'
+import { isStaticDataMode } from '../api'
 import { WatchlistManager } from './WatchlistManager'
 
 export function SettingsPanel({
@@ -67,14 +67,11 @@ export function SettingsPanel({
             const fd = new FormData(e.currentTarget)
             setSaveError(null)
             if (isStaticDataMode) {
-              if (!getCloudAdminKey()) {
-                setSaveError('Unlock cloud editing above first')
-                return
-              }
               try {
                 await onSave({
                   scan_push_enabled: fd.get('scan_push_enabled') === 'on',
                   iv_a_push_enabled: fd.get('iv_a_push_enabled') === 'on',
+                  alert_mode: fd.get('alert_mode') === 'on',
                 })
                 onClose()
               } catch {
@@ -122,8 +119,12 @@ export function SettingsPanel({
                   <span>Full scan summary</span>
                   <input type="checkbox" name="scan_push_enabled" defaultChecked={Boolean(s.scan_push_enabled)} />
                 </label>
+                <label className="flex items-center justify-between gap-4 text-gray-300">
+                  <span>Signal-movement alerts</span>
+                  <input type="checkbox" name="alert_mode" defaultChecked={s.alert_mode !== false} />
+                </label>
                 <p className="border-t border-white/[0.06] pt-2 leading-5 text-gray-500">
-                  The Feishu webhook stays encrypted in the cloud workflow and is never sent to the browser.
+                  Movement alerts cover signal flips, large net-edge changes, sharp price moves, and new Grade A setups. The Feishu webhook is never sent to the browser.
                 </p>
               </div>
               {saveError && <p className="text-xs text-sell">{saveError}</p>}

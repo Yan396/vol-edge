@@ -14,7 +14,6 @@ const client = axios.create({ baseURL: API_BASE })
 export const isStaticDataMode = STATIC_DATA_MODE
 
 const STATIC_WATCHLIST_EDITS_KEY = 'vol_edge_watchlist_edits_v1'
-const CLOUD_ADMIN_KEY_STORAGE = 'vol_edge_cloud_admin_key_v1'
 const CLOUD_CONFIG_URL =
   String(import.meta.env.VITE_CLOUD_CONFIG_URL || '').trim() || '/api/vol-edge-config'
 
@@ -23,17 +22,11 @@ type CloudConfig = {
   settings?: {
     scan_push_enabled?: boolean
     iv_a_push_enabled?: boolean
+    alert_mode?: boolean
   }
   revision?: number
   updated_at?: string
   can_edit?: boolean
-}
-
-export class CloudAdminKeyRequiredError extends Error {
-  constructor(message = 'Cloud admin key required') {
-    super(message)
-    this.name = 'CloudAdminKeyRequiredError'
-  }
 }
 
 type StaticWatchlistEdits = {
@@ -63,68 +56,29 @@ function readStaticWatchlistEdits(): StaticWatchlistEdits {
   }
 }
 
-export function getCloudAdminKey(): string {
-  try {
-    return localStorage.getItem(CLOUD_ADMIN_KEY_STORAGE) || ''
-  } catch {
-    return ''
-  }
-}
-
-export function clearCloudAdminKey(): void {
-  try {
-    localStorage.removeItem(CLOUD_ADMIN_KEY_STORAGE)
-  } catch {
-    /* Browser storage is optional. */
-  }
-}
-
-async function fetchCloudConfig(adminKey = getCloudAdminKey()): Promise<CloudConfig> {
+async function fetchCloudConfig(): Promise<CloudConfig> {
   const response = await fetch(CLOUD_CONFIG_URL, {
     cache: 'no-store',
-    headers: adminKey ? { Authorization: `Bearer ${adminKey}` } : undefined,
   })
   if (!response.ok) {
-    if (response.status === 401) throw new CloudAdminKeyRequiredError()
     throw new Error(`Cloud config unavailable (${response.status})`)
   }
   return (await response.json()) as CloudConfig
 }
 
 async function writeCloudConfig(body: Record<string, unknown>): Promise<CloudConfig> {
-  const adminKey = getCloudAdminKey()
-  if (!adminKey) throw new CloudAdminKeyRequiredError()
   const response = await fetch(CLOUD_CONFIG_URL, {
     method: 'POST',
     headers: {
-      Authorization: `Bearer ${adminKey}`,
       'Content-Type': 'application/json',
     },
     body: JSON.stringify(body),
   })
   if (!response.ok) {
-    if (response.status === 401) {
-      clearCloudAdminKey()
-      throw new CloudAdminKeyRequiredError('Cloud admin key is invalid')
-    }
     const payload = (await response.json().catch(() => ({}))) as { error?: string }
     throw new Error(payload.error || `Cloud update failed (${response.status})`)
   }
   return (await response.json()) as CloudConfig
-}
-
-export async function verifyCloudAdminKey(adminKey: string): Promise<boolean> {
-  const candidate = adminKey.trim()
-  if (!candidate) return false
-  const config = await fetchCloudConfig(candidate)
-  if (!config.can_edit) return false
-  try {
-    localStorage.setItem(CLOUD_ADMIN_KEY_STORAGE, candidate)
-    localStorage.removeItem(STATIC_WATCHLIST_EDITS_KEY)
-  } catch {
-    /* The key still works for this request even if storage is unavailable. */
-  }
-  return true
 }
 
 const staticSettings: AppSettings = {
@@ -369,6 +323,7 @@ export async function getSettingsApi(): Promise<AppSettings> {
       ...settings,
       scan_push_enabled: cloud?.settings?.scan_push_enabled ?? false,
       iv_a_push_enabled: cloud?.settings?.iv_a_push_enabled ?? true,
+      alert_mode: cloud?.settings?.alert_mode ?? true,
       feishu_webhook: '',
       watchlist,
     }
@@ -385,12 +340,14 @@ export async function saveSettingsApi(partial: Partial<AppSettings>) {
       settings: {
         scan_push_enabled: Boolean(partial.scan_push_enabled),
         iv_a_push_enabled: partial.iv_a_push_enabled !== false,
+        alert_mode: partial.alert_mode !== false,
       },
     })
     return {
       ...cur,
       scan_push_enabled: cloud.settings?.scan_push_enabled ?? false,
       iv_a_push_enabled: cloud.settings?.iv_a_push_enabled ?? true,
+      alert_mode: cloud.settings?.alert_mode ?? true,
       feishu_webhook: '',
     }
   }

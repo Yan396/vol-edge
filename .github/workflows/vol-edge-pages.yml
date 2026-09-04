@@ -5,8 +5,8 @@ on:
   schedule:
     # Weekdays after the US cash session. 21:30 UTC is 17:30 ET in summer and 16:30 ET in winter.
     - cron: "30 21 * * 1-5"
-    # Lightweight cloud-watchlist polling. A full scan runs only when the cloud revision changes.
-    - cron: "7,22,37,52 13-22 * * 1-5"
+    # Intraday monitoring while alerts are enabled.
+    - cron: "7,37 13-22 * * 1-5"
 
 permissions:
   contents: read
@@ -33,6 +33,7 @@ jobs:
       VOL_EDGE_CURRENT_MANIFEST_URL: "https://yan396.github.io/vol-edge/data/manifest.json"
       VOL_EDGE_FALLBACK_TICKERS: ${{ vars.VOL_EDGE_TICKERS }}
       VOL_EDGE_FORCE_SCAN: ${{ github.event_name == 'workflow_dispatch' || github.event.schedule == '30 21 * * 1-5' }}
+      VOL_EDGE_PUSH_ROUTINE: ${{ github.event_name == 'workflow_dispatch' || github.event.schedule == '30 21 * * 1-5' }}
       VOL_EDGE_FEISHU_WEBHOOK: ${{ secrets.VOL_EDGE_FEISHU_WEBHOOK }}
       NETLIFY_AUTH_TOKEN: ${{ secrets.NETLIFY_AUTH_TOKEN }}
       NETLIFY_SITE_ID: ${{ secrets.NETLIFY_SITE_ID }}
@@ -63,6 +64,8 @@ jobs:
           VOL_EDGE_CLOUD_REVISION: ${{ steps.config.outputs.cloud_revision }}
           VOL_EDGE_IV_A_PUSH_ENABLED: ${{ steps.config.outputs.iv_a_push_enabled }}
           VOL_EDGE_SCAN_PUSH_ENABLED: ${{ steps.config.outputs.scan_push_enabled }}
+          VOL_EDGE_ALERT_MODE: ${{ steps.config.outputs.alert_mode }}
+          VOL_EDGE_PREVIOUS_CACHE_URL: "https://yan396.github.io/vol-edge/data/cache.json"
         run: python scripts/generate_static_data.py
 
       - name: Set up Node

@@ -1,10 +1,12 @@
-import { timingSafeEqual } from 'node:crypto'
+import { createHash } from 'node:crypto'
 import { getStore } from '@netlify/blobs'
-import type { Config } from '@netlify/functions'
+import type { Config, Context } from '@netlify/functions'
 
 const STORE_NAME = 'vol-edge-config'
 const CONFIG_KEY = 'cloud-config'
 const MAX_TICKERS = 40
+const WRITE_LIMIT = 20
+const WRITE_WINDOW_MS = 10 * 60 * 1000
 const TICKER_RE = /^[A-Z][A-Z0-9.-]{0,9}$/
 const DEFAULT_TICKERS = ['GOOG', 'AMD', 'META', 'MSFT', 'NVDA', 'TSLA', 'AAPL', 'AMZN']
 
@@ -13,6 +15,7 @@ type CloudConfig = {
   settings: {
     scan_push_enabled: boolean
     iv_a_push_enabled: boolean
+    alert_mode: boolean
   }
   revision: number
   updated_at: string
@@ -23,6 +26,7 @@ const defaultConfig = (): CloudConfig => ({
   settings: {
     scan_push_enabled: false,
     iv_a_push_enabled: true,
+    alert_mode: true,
   },
   revision: 0,
   updated_at: '',
@@ -45,24 +49,11 @@ function normalizedConfig(value: unknown): CloudConfig {
     settings: {
       scan_push_enabled: Boolean(settings.scan_push_enabled),
       iv_a_push_enabled: settings.iv_a_push_enabled !== false,
+      alert_mode: settings.alert_mode !== false,
     },
     revision: Number.isFinite(raw.revision) ? Number(raw.revision) : 0,
     updated_at: typeof raw.updated_at === 'string' ? raw.updated_at : '',
   }
-}
-
-function bearerToken(request: Request): string {
-  const header = request.headers.get('authorization') || ''
-  return header.replace(/^Bearer\s+/i, '').trim()
-}
-
-function authorized(request: Request): boolean {
-  const expected = process.env.VOL_EDGE_ADMIN_KEY || ''
-  const supplied = bearerToken(request)
-  if (!expected || !supplied) return false
-  const a = Buffer.from(expected)
-  const b = Buffer.from(supplied)
-  return a.length === b.length && timingSafeEqual(a, b)
 }
 
 function allowedOrigin(request: Request): string | null {
@@ -101,7 +92,27 @@ async function loadConfig(): Promise<CloudConfig> {
   return normalizedConfig(value)
 }
 
-export default async (request: Request) => {
+async function withinWriteLimit(request: Request, context: Context): Promise<boolean> {
+  const ip = context.ip || request.headers.get('x-nf-client-connection-ip') || 'unknown'
+  const clientKey = createHash('sha256').update(ip).digest('hex').slice(0, 24)
+  const key = `write-rate/${clientKey}`
+  const store = getStore(STORE_NAME)
+  const now = Date.now()
+  const current = (await store.get(key, { type: 'json', consistency: 'strong' })) as
+    | { started_at?: number; count?: number }
+    | null
+  const startedAt = Number(current?.started_at || 0)
+  const inWindow = now - startedAt < WRITE_WINDOW_MS
+  const count = inWindow ? Number(current?.count || 0) : 0
+  if (count >= WRITE_LIMIT) return false
+  await store.setJSON(key, {
+    started_at: inWindow ? startedAt : now,
+    count: count + 1,
+  })
+  return true
+}
+
+export default async (request: Request, context: Context) => {
   if (request.method === 'OPTIONS') {
     if (!allowedOrigin(request)) return json(request, { error: 'Origin not allowed' }, 403)
     return new Response(null, { status: 204, headers: responseHeaders(request) })
@@ -109,14 +120,14 @@ export default async (request: Request) => {
 
   if (request.method === 'GET') {
     const config = await loadConfig()
-    return json(request, { ...config, can_edit: authorized(request) })
+    return json(request, { ...config, can_edit: true })
   }
 
   if (request.method !== 'POST') return json(request, { error: 'Method not allowed' }, 405)
-  if (!process.env.VOL_EDGE_ADMIN_KEY) {
-    return json(request, { error: 'Cloud editing is not configured' }, 503)
+  if (!allowedOrigin(request)) return json(request, { error: 'Origin not allowed' }, 403)
+  if (!(await withinWriteLimit(request, context))) {
+    return json(request, { error: 'Too many updates; try again in a few minutes' }, 429)
   }
-  if (!authorized(request)) return json(request, { error: 'Admin key required' }, 401)
 
   let body: Record<string, unknown>
   try {
@@ -148,10 +159,16 @@ export default async (request: Request) => {
     settings = {
       scan_push_enabled: Boolean(next.scan_push_enabled),
       iv_a_push_enabled: next.iv_a_push_enabled !== false,
+      alert_mode: next.alert_mode !== false,
     }
   } else {
     return json(request, { error: 'Unsupported action' }, 400)
   }
+
+  const changed =
+    JSON.stringify(tickers) !== JSON.stringify(current.tickers) ||
+    JSON.stringify(settings) !== JSON.stringify(current.settings)
+  if (!changed) return json(request, { ...current, can_edit: true })
 
   const next: CloudConfig = {
     tickers,

@@ -7,6 +7,7 @@ import sys
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
+from urllib.request import Request, urlopen
 
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -66,6 +67,72 @@ def read_json(path: Path, default: Any) -> Any:
         return default
 
 
+def read_remote_json(url: str, default: Any) -> Any:
+    if not url:
+        return default
+    request = Request(url, headers={"User-Agent": "vol-edge-cloud-scan/1.0"})
+    try:
+        with urlopen(request, timeout=20) as response:
+            return json.load(response)
+    except Exception:
+        return default
+
+
+def signal_flip(previous: str, current: str) -> bool:
+    directional = {"BUY_VOL", "SELL_VOL"}
+    return (
+        (previous == "NEUTRAL" and current in directional)
+        or (current == "NEUTRAL" and previous in directional)
+        or (previous in directional and current in directional and previous != current)
+    )
+
+
+def movement_alert_lines(previous_scan: dict[str, Any], scan: dict[str, Any], include_grade_a: bool) -> list[str]:
+    previous_rows = {
+        str(row.get("ticker", "")).upper(): row
+        for row in previous_scan.get("signals", [])
+        if isinstance(row, dict) and row.get("ticker")
+    }
+    lines: list[str] = []
+    for row in scan.get("signals", []):
+        if not isinstance(row, dict):
+            continue
+        ticker = str(row.get("ticker", "")).upper()
+        previous = previous_rows.get(ticker)
+        if not ticker or not previous:
+            continue
+
+        reasons: list[str] = []
+        previous_signal = str(previous.get("signal") or "NO_DATA")
+        current_signal = str(row.get("signal") or "NO_DATA")
+        if signal_flip(previous_signal, current_signal):
+            reasons.append(f"信号 {previous_signal} → {current_signal}")
+
+        previous_edge = float(previous.get("net_edge") or 0)
+        current_edge = float(row.get("net_edge") or 0)
+        edge_change = current_edge - previous_edge
+        if abs(edge_change) >= 5:
+            reasons.append(f"净边际变化 {edge_change:+.1f}pp")
+
+        previous_price = float(previous.get("price") or 0)
+        current_price = float(row.get("price") or 0)
+        if previous_price > 0 and current_price > 0:
+            price_change = (current_price / previous_price - 1) * 100
+            if abs(price_change) >= 3:
+                reasons.append(f"价格变化 {price_change:+.1f}%")
+
+        previous_grade = str(previous.get("iv_grade") or "").strip().upper()[:1]
+        current_grade = str(row.get("iv_grade") or "").strip().upper()[:1]
+        if include_grade_a and current_grade == "A" and previous_grade != "A":
+            reasons.append("IV$ 新晋 Grade A")
+
+        if reasons:
+            lines.append(
+                f"{ticker} | {'；'.join(reasons)} | edge {current_edge:.1f}% | {current_signal}"
+            )
+    return lines
+
+
 def read_text_if_exists(path: Path) -> str | None:
     try:
         return path.read_text(encoding="utf-8")
@@ -104,6 +171,7 @@ async def run() -> None:
         or os.getenv("FEISHU_WEBHOOK")
         or ""
     ).strip()
+    previous_cache = read_remote_json(os.getenv("VOL_EDGE_PREVIOUS_CACHE_URL", ""), {})
 
     original_settings = api.load_settings()
     original_watchlist = api.load_watchlist()
@@ -137,7 +205,8 @@ async def run() -> None:
                 os.getenv("VOL_EDGE_IV_A_PUSH_ENABLED"),
                 bool(webhook) or bool(settings.get("iv_a_push_enabled", False)),
             ),
-            "alert_mode": False,
+            "alert_mode": truthy(os.getenv("VOL_EDGE_ALERT_MODE"), True),
+            "alert_sensitivity": "flip_only",
         }
     )
 
@@ -148,6 +217,18 @@ async def run() -> None:
         scan = await api.run_parallel_scan(tickers, use_ibkr=False, persist_cache=True)
         scan["scanned_at"] = datetime.now(timezone.utc).isoformat()
         scan["is_stale"] = False
+
+        if settings.get("alert_mode") and webhook and isinstance(previous_cache, dict):
+            movement_lines = movement_alert_lines(
+                previous_cache,
+                scan,
+                include_grade_a=not bool(settings.get("iv_a_push_enabled")),
+            )
+            if movement_lines:
+                api._push_feishu_alert(
+                    webhook,
+                    "\n".join(["🚨 Vol Edge 异动提醒", *movement_lines]),
+                )
 
         PUBLIC_DATA_DIR.mkdir(parents=True, exist_ok=True)
         write_json(PUBLIC_DATA_DIR / "cache.json", scan)
@@ -169,6 +250,7 @@ async def run() -> None:
                 "scanned_at": scan.get("scanned_at", ""),
                 "feishu_iv_a_enabled": bool(settings.get("iv_a_push_enabled") and webhook),
                 "feishu_scan_enabled": bool(settings.get("scan_push_enabled") and webhook),
+                "feishu_movement_enabled": bool(settings.get("alert_mode") and webhook),
             },
         )
     finally:
