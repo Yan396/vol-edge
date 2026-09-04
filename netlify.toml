@@ -1,6 +1,7 @@
 [build]
   publish = "frontend/dist"
   command = "npm ci --prefix frontend && npm run build --prefix frontend"
+  functions = "frontend/netlify/functions"
 
 [build.environment]
   NODE_VERSION = "20"

@@ -123,11 +123,13 @@ Netlify mirror: `https://vol-edge-dashboard-yuehan.netlify.app/`
 
 - GitHub Pages hosts the Vite frontend from `frontend/dist`.
 - GitHub Actions runs the Python scanner on a weekday cron.
+- Netlify Blobs stores the shared cloud watchlist behind the `/api/vol-edge-config` function.
+- The workflow checks the cloud revision about every 15 minutes on weekdays and runs a scan only when the watchlist changed; the regular end-of-day scan still runs at 21:30 UTC.
 - The scanner writes `frontend/public/data/*.json` before the frontend build.
 - The Pages site reads `/vol-edge/data/cache.json` in static mode.
 - When Netlify credentials are configured, the same workflow rebuilds for the root path and updates the Netlify mirror from the same scan.
 - Feishu IV Grade A pushes are sent from GitHub Actions when `VOL_EDGE_FEISHU_WEBHOOK` is configured.
-- Watchlist changes made on either static website are saved in that browser. Add symbols to `VOL_EDGE_TICKERS` when they should be scanned every weekday and shared across devices.
+- Watchlist changes made in the website are shared across devices and included in the next cloud scan. Writes require the Netlify `VOL_EDGE_ADMIN_KEY`; public visitors have read-only access.
 
 Required GitHub repository secrets:
 
@@ -136,7 +138,7 @@ Required GitHub repository secrets:
 
 Optional GitHub repository variable:
 
-- `VOL_EDGE_TICKERS` (example: `GOOG,AMD,META,MSFT,NVDA,TSLA,AAPL,AMZN`)
+- `VOL_EDGE_TICKERS` (fallback only; example: `GOOG,AMD,META,MSFT,NVDA,TSLA,AAPL,AMZN`)
 
 Manual run:
 

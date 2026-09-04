@@ -163,6 +163,7 @@ async def run() -> None:
             {
                 "generated_at": datetime.now(timezone.utc).isoformat(),
                 "source": "github_actions" if os.getenv("GITHUB_ACTIONS") else "local",
+                "cloud_revision": int(os.getenv("VOL_EDGE_CLOUD_REVISION", "0") or 0),
                 "tickers": tickers,
                 "count": len(scan.get("signals", [])),
                 "scanned_at": scan.get("scanned_at", ""),

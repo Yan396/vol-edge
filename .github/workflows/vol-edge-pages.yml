@@ -1,10 +1,12 @@
-name: Vol Edge GitHub Pages
+name: Vol Edge Cloud Scan
 
 on:
   workflow_dispatch:
   schedule:
     # Weekdays after the US cash session. 21:30 UTC is 17:30 ET in summer and 16:30 ET in winter.
     - cron: "30 21 * * 1-5"
+    # Lightweight cloud-watchlist polling. A full scan runs only when the cloud revision changes.
+    - cron: "7,22,37,52 13-22 * * 1-5"
 
 permissions:
   contents: read
@@ -19,15 +21,19 @@ jobs:
   build:
     runs-on: ubuntu-latest
     timeout-minutes: 45
+    outputs:
+      scan_required: ${{ steps.config.outputs.scan_required }}
 
     env:
       VITE_STATIC_DATA: "true"
       VITE_STATIC_DATA_BASE: "/vol-edge/data"
       VITE_BASE_PATH: "/vol-edge/"
-      VOL_EDGE_TICKERS: ${{ vars.VOL_EDGE_TICKERS }}
+      VITE_CLOUD_CONFIG_URL: "https://vol-edge-dashboard-yuehan.netlify.app/api/vol-edge-config"
+      VOL_EDGE_CLOUD_CONFIG_URL: "https://vol-edge-dashboard-yuehan.netlify.app/api/vol-edge-config"
+      VOL_EDGE_CURRENT_MANIFEST_URL: "https://yan396.github.io/vol-edge/data/manifest.json"
+      VOL_EDGE_FALLBACK_TICKERS: ${{ vars.VOL_EDGE_TICKERS }}
+      VOL_EDGE_FORCE_SCAN: ${{ github.event_name == 'workflow_dispatch' || github.event.schedule == '30 21 * * 1-5' }}
       VOL_EDGE_FEISHU_WEBHOOK: ${{ secrets.VOL_EDGE_FEISHU_WEBHOOK }}
-      VOL_EDGE_IV_A_PUSH_ENABLED: "true"
-      VOL_EDGE_SCAN_PUSH_ENABLED: "false"
       NETLIFY_AUTH_TOKEN: ${{ secrets.NETLIFY_AUTH_TOKEN }}
       NETLIFY_SITE_ID: ${{ secrets.NETLIFY_SITE_ID }}
 
@@ -35,19 +41,32 @@ jobs:
       - name: Checkout
         uses: actions/checkout@v4
 
+      - name: Resolve cloud watchlist
+        id: config
+        run: python scripts/resolve_cloud_config.py
+
       - name: Set up Python
+        if: steps.config.outputs.scan_required == 'true'
         uses: actions/setup-python@v5
         with:
           python-version: "3.11"
           cache: "pip"
 
       - name: Install backend dependencies
+        if: steps.config.outputs.scan_required == 'true'
         run: python -m pip install -r backend/requirements.txt
 
       - name: Generate scan data
+        if: steps.config.outputs.scan_required == 'true'
+        env:
+          VOL_EDGE_TICKERS: ${{ steps.config.outputs.tickers }}
+          VOL_EDGE_CLOUD_REVISION: ${{ steps.config.outputs.cloud_revision }}
+          VOL_EDGE_IV_A_PUSH_ENABLED: ${{ steps.config.outputs.iv_a_push_enabled }}
+          VOL_EDGE_SCAN_PUSH_ENABLED: ${{ steps.config.outputs.scan_push_enabled }}
         run: python scripts/generate_static_data.py
 
       - name: Set up Node
+        if: steps.config.outputs.scan_required == 'true'
         uses: actions/setup-node@v4
         with:
           node-version: "20"
@@ -55,31 +74,36 @@ jobs:
           cache-dependency-path: frontend/package-lock.json
 
       - name: Install frontend dependencies
+        if: steps.config.outputs.scan_required == 'true'
         run: npm ci --prefix frontend
 
       - name: Configure GitHub Pages
+        if: steps.config.outputs.scan_required == 'true'
         uses: actions/configure-pages@v5
 
       - name: Build frontend
+        if: steps.config.outputs.scan_required == 'true'
         run: npm run build --prefix frontend
 
       - name: Upload GitHub Pages artifact
+        if: steps.config.outputs.scan_required == 'true'
         uses: actions/upload-pages-artifact@v4
         with:
           path: frontend/dist
 
       - name: Build Netlify mirror
-        if: env.NETLIFY_AUTH_TOKEN != '' && env.NETLIFY_SITE_ID != ''
+        if: steps.config.outputs.scan_required == 'true' && env.NETLIFY_AUTH_TOKEN != '' && env.NETLIFY_SITE_ID != ''
         env:
           VITE_STATIC_DATA_BASE: "/data"
           VITE_BASE_PATH: "/"
         run: npm run build --prefix frontend
 
       - name: Deploy Netlify mirror
-        if: env.NETLIFY_AUTH_TOKEN != '' && env.NETLIFY_SITE_ID != ''
-        run: npx --yes netlify-cli@latest deploy --prod --dir=frontend/dist --site="$NETLIFY_SITE_ID" --message="Scheduled Vol Edge refresh"
+        if: steps.config.outputs.scan_required == 'true' && env.NETLIFY_AUTH_TOKEN != '' && env.NETLIFY_SITE_ID != ''
+        run: npx --yes netlify-cli@latest deploy --prod --no-build --dir=frontend/dist --functions=frontend/netlify/functions --site="$NETLIFY_SITE_ID" --auth="$NETLIFY_AUTH_TOKEN" --message="Scheduled Vol Edge refresh"
 
   deploy:
+    if: needs.build.outputs.scan_required == 'true'
     environment:
       name: github-pages
       url: ${{ steps.deployment.outputs.page_url }}

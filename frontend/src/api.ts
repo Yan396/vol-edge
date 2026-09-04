@@ -14,6 +14,27 @@ const client = axios.create({ baseURL: API_BASE })
 export const isStaticDataMode = STATIC_DATA_MODE
 
 const STATIC_WATCHLIST_EDITS_KEY = 'vol_edge_watchlist_edits_v1'
+const CLOUD_ADMIN_KEY_STORAGE = 'vol_edge_cloud_admin_key_v1'
+const CLOUD_CONFIG_URL =
+  String(import.meta.env.VITE_CLOUD_CONFIG_URL || '').trim() || '/api/vol-edge-config'
+
+type CloudConfig = {
+  tickers: string[]
+  settings?: {
+    scan_push_enabled?: boolean
+    iv_a_push_enabled?: boolean
+  }
+  revision?: number
+  updated_at?: string
+  can_edit?: boolean
+}
+
+export class CloudAdminKeyRequiredError extends Error {
+  constructor(message = 'Cloud admin key required') {
+    super(message)
+    this.name = 'CloudAdminKeyRequiredError'
+  }
+}
 
 type StaticWatchlistEdits = {
   added: string[]
@@ -42,18 +63,68 @@ function readStaticWatchlistEdits(): StaticWatchlistEdits {
   }
 }
 
-function writeStaticWatchlistEdits(edits: StaticWatchlistEdits): void {
+export function getCloudAdminKey(): string {
   try {
-    localStorage.setItem(
-      STATIC_WATCHLIST_EDITS_KEY,
-      JSON.stringify({
-        added: normalizeTickerList(edits.added),
-        removed: normalizeTickerList(edits.removed),
-      }),
-    )
+    return localStorage.getItem(CLOUD_ADMIN_KEY_STORAGE) || ''
   } catch {
-    /* Keep the current UI usable when browser storage is unavailable. */
+    return ''
   }
+}
+
+export function clearCloudAdminKey(): void {
+  try {
+    localStorage.removeItem(CLOUD_ADMIN_KEY_STORAGE)
+  } catch {
+    /* Browser storage is optional. */
+  }
+}
+
+async function fetchCloudConfig(adminKey = getCloudAdminKey()): Promise<CloudConfig> {
+  const response = await fetch(CLOUD_CONFIG_URL, {
+    cache: 'no-store',
+    headers: adminKey ? { Authorization: `Bearer ${adminKey}` } : undefined,
+  })
+  if (!response.ok) {
+    if (response.status === 401) throw new CloudAdminKeyRequiredError()
+    throw new Error(`Cloud config unavailable (${response.status})`)
+  }
+  return (await response.json()) as CloudConfig
+}
+
+async function writeCloudConfig(body: Record<string, unknown>): Promise<CloudConfig> {
+  const adminKey = getCloudAdminKey()
+  if (!adminKey) throw new CloudAdminKeyRequiredError()
+  const response = await fetch(CLOUD_CONFIG_URL, {
+    method: 'POST',
+    headers: {
+      Authorization: `Bearer ${adminKey}`,
+      'Content-Type': 'application/json',
+    },
+    body: JSON.stringify(body),
+  })
+  if (!response.ok) {
+    if (response.status === 401) {
+      clearCloudAdminKey()
+      throw new CloudAdminKeyRequiredError('Cloud admin key is invalid')
+    }
+    const payload = (await response.json().catch(() => ({}))) as { error?: string }
+    throw new Error(payload.error || `Cloud update failed (${response.status})`)
+  }
+  return (await response.json()) as CloudConfig
+}
+
+export async function verifyCloudAdminKey(adminKey: string): Promise<boolean> {
+  const candidate = adminKey.trim()
+  if (!candidate) return false
+  const config = await fetchCloudConfig(candidate)
+  if (!config.can_edit) return false
+  try {
+    localStorage.setItem(CLOUD_ADMIN_KEY_STORAGE, candidate)
+    localStorage.removeItem(STATIC_WATCHLIST_EDITS_KEY)
+  } catch {
+    /* The key still works for this request even if storage is unavailable. */
+  }
+  return true
 }
 
 const staticSettings: AppSettings = {
@@ -229,6 +300,14 @@ export async function fetchEdgeHistory(symbol: string, limit = 20) {
 
 export async function getWatchlistApi(): Promise<string[]> {
   if (STATIC_DATA_MODE) {
+    try {
+      const cloud = await fetchCloudConfig()
+      if (Array.isArray(cloud.tickers) && cloud.tickers.length) {
+        return normalizeTickerList(cloud.tickers)
+      }
+    } catch {
+      /* Fall back to the published snapshot when the cloud endpoint is unavailable. */
+    }
     const raw = await readStaticJson<string[] | { tickers?: string[] }>('watchlist.json', [])
     let base: string[]
     if (Array.isArray(raw)) base = raw
@@ -248,16 +327,9 @@ export async function getWatchlistApi(): Promise<string[]> {
 
 export async function saveWatchlistApi(tickers: string[]) {
   if (STATIC_DATA_MODE) {
-    const raw = await readStaticJson<string[] | { tickers?: string[] }>('watchlist.json', [])
-    const base = normalizeTickerList(Array.isArray(raw) ? raw : raw.tickers ?? [])
     const next = normalizeTickerList(tickers)
-    const nextSet = new Set(next)
-    const baseSet = new Set(base)
-    writeStaticWatchlistEdits({
-      added: next.filter((ticker) => !baseSet.has(ticker)),
-      removed: base.filter((ticker) => !nextSet.has(ticker)),
-    })
-    return next
+    const cloud = await writeCloudConfig({ action: 'replace', tickers: next })
+    return normalizeTickerList(cloud.tickers)
   }
   const { data } = await client.post<{ tickers: string[] }>('/api/watchlist', { tickers })
   return data.tickers
@@ -266,13 +338,8 @@ export async function saveWatchlistApi(tickers: string[]) {
 export async function addTickerApi(ticker: string) {
   if (STATIC_DATA_MODE) {
     const symbol = normalizeTicker(ticker)
-    const edits = readStaticWatchlistEdits()
-    writeStaticWatchlistEdits({
-      added: [...edits.added, symbol],
-      removed: edits.removed.filter((item) => item !== symbol),
-    })
-    const cur = await getWatchlistApi()
-    return normalizeTickerList([...cur, symbol])
+    const cloud = await writeCloudConfig({ action: 'add', ticker: symbol })
+    return normalizeTickerList(cloud.tickers)
   }
   const { data } = await client.post<{ tickers: string[] }>('/api/watchlist/add', { ticker })
   return data.tickers
@@ -281,13 +348,8 @@ export async function addTickerApi(ticker: string) {
 export async function removeTickerApi(symbol: string) {
   if (STATIC_DATA_MODE) {
     const ticker = normalizeTicker(symbol)
-    const edits = readStaticWatchlistEdits()
-    writeStaticWatchlistEdits({
-      added: edits.added.filter((item) => item !== ticker),
-      removed: [...edits.removed, ticker],
-    })
-    const cur = await getWatchlistApi()
-    return cur.filter((item) => item !== ticker)
+    const cloud = await writeCloudConfig({ action: 'remove', ticker })
+    return normalizeTickerList(cloud.tickers)
   }
   const { data } = await client.delete<{ tickers: string[] }>(
     `/api/watchlist/${encodeURIComponent(symbol)}`,
@@ -297,11 +359,19 @@ export async function removeTickerApi(symbol: string) {
 
 export async function getSettingsApi(): Promise<AppSettings> {
   if (STATIC_DATA_MODE) {
-    const [settings, watchlist] = await Promise.all([
+    const [settings, watchlist, cloud] = await Promise.all([
       readStaticJson<Partial<AppSettings>>('settings_public.json', {}),
       getWatchlistApi().catch(() => []),
+      fetchCloudConfig().catch(() => null),
     ])
-    return { ...staticSettings, ...settings, feishu_webhook: '', watchlist }
+    return {
+      ...staticSettings,
+      ...settings,
+      scan_push_enabled: cloud?.settings?.scan_push_enabled ?? false,
+      iv_a_push_enabled: cloud?.settings?.iv_a_push_enabled ?? true,
+      feishu_webhook: '',
+      watchlist,
+    }
   }
   const { data } = await client.get<AppSettings>('/api/settings')
   return data
@@ -310,7 +380,19 @@ export async function getSettingsApi(): Promise<AppSettings> {
 export async function saveSettingsApi(partial: Partial<AppSettings>) {
   if (STATIC_DATA_MODE) {
     const cur = await getSettingsApi()
-    return { ...cur, ...partial, feishu_webhook: '' }
+    const cloud = await writeCloudConfig({
+      action: 'settings',
+      settings: {
+        scan_push_enabled: Boolean(partial.scan_push_enabled),
+        iv_a_push_enabled: partial.iv_a_push_enabled !== false,
+      },
+    })
+    return {
+      ...cur,
+      scan_push_enabled: cloud.settings?.scan_push_enabled ?? false,
+      iv_a_push_enabled: cloud.settings?.iv_a_push_enabled ?? true,
+      feishu_webhook: '',
+    }
   }
   const { data } = await client.post<AppSettings>('/api/settings', partial)
   return data

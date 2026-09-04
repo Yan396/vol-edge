@@ -1,5 +1,7 @@
 import { X } from 'lucide-react'
+import { useState } from 'react'
 import type { AppSettings } from '../types'
+import { getCloudAdminKey, isStaticDataMode } from '../api'
 import { WatchlistManager } from './WatchlistManager'
 
 export function SettingsPanel({
@@ -21,6 +23,7 @@ export function SettingsPanel({
   onAddTicker: (t: string) => Promise<void>
   onRemoveTicker: (t: string) => Promise<void>
 }) {
+  const [saveError, setSaveError] = useState<string | null>(null)
   if (!open) return null
 
   const s = settings ?? {
@@ -62,6 +65,23 @@ export function SettingsPanel({
           onSubmit={async (e) => {
             e.preventDefault()
             const fd = new FormData(e.currentTarget)
+            setSaveError(null)
+            if (isStaticDataMode) {
+              if (!getCloudAdminKey()) {
+                setSaveError('Unlock cloud editing above first')
+                return
+              }
+              try {
+                await onSave({
+                  scan_push_enabled: fd.get('scan_push_enabled') === 'on',
+                  iv_a_push_enabled: fd.get('iv_a_push_enabled') === 'on',
+                })
+                onClose()
+              } catch {
+                setSaveError('Could not save Feishu delivery settings')
+              }
+              return
+            }
             await onSave({
               ibkr_enabled: fd.get('ibkr_enabled') === 'on',
               ibkr_host: String(fd.get('ibkr_host') || ''),
@@ -88,6 +108,34 @@ export function SettingsPanel({
             onRemove={onRemoveTicker}
           />
 
+          {isStaticDataMode ? (
+            <div className="space-y-3 border-t border-white/[0.06] pt-5">
+              <div className="text-xs font-medium uppercase tracking-wide text-gray-500">
+                Feishu cloud delivery
+              </div>
+              <div className="space-y-2 rounded-lg border border-white/[0.08] bg-black/20 p-3 text-xs">
+                <label className="flex items-center justify-between gap-4 text-gray-300">
+                  <span>IV$ Grade A alerts</span>
+                  <input type="checkbox" name="iv_a_push_enabled" defaultChecked={Boolean(s.iv_a_push_enabled)} />
+                </label>
+                <label className="flex items-center justify-between gap-4 text-gray-300">
+                  <span>Full scan summary</span>
+                  <input type="checkbox" name="scan_push_enabled" defaultChecked={Boolean(s.scan_push_enabled)} />
+                </label>
+                <p className="border-t border-white/[0.06] pt-2 leading-5 text-gray-500">
+                  The Feishu webhook stays encrypted in the cloud workflow and is never sent to the browser.
+                </p>
+              </div>
+              {saveError && <p className="text-xs text-sell">{saveError}</p>}
+              <button
+                type="submit"
+                className="w-full rounded-lg border border-accent/40 bg-accent/15 py-2.5 font-mono text-sm font-semibold text-accent hover:bg-accent/25"
+              >
+                Save cloud delivery
+              </button>
+            </div>
+          ) : (
+            <>
           <div className="border-t border-white/[0.06] pt-5">
             <label className="flex items-center gap-2 text-sm text-gray-300">
               <input type="checkbox" name="ibkr_enabled" defaultChecked={s.ibkr_enabled} />
@@ -216,6 +264,8 @@ export function SettingsPanel({
           >
             Save
           </button>
+            </>
+          )}
         </form>
       </aside>
     </div>
