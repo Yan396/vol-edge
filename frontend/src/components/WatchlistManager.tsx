@@ -1,7 +1,8 @@
 import { X } from 'lucide-react'
 import { useState } from 'react'
+import { isStaticDataMode } from '../api'
 
-const TICKER_RE = /^[A-Z]{1,5}$/
+const TICKER_RE = /^[A-Z][A-Z0-9.-]{0,9}$/
 
 export function WatchlistManager({
   tickers,
@@ -22,7 +23,7 @@ export function WatchlistManager({
     setErr(null)
     if (!raw) return
     if (!TICKER_RE.test(raw)) {
-      setErr('Use 1–5 letters A–Z')
+      setErr('Use a valid symbol, for example NVDA or BRK.B')
       return
     }
     try {
@@ -38,6 +39,13 @@ export function WatchlistManager({
       <label className="block text-xs font-medium uppercase tracking-wide text-gray-500">
         Watchlist
       </label>
+      {isStaticDataMode && (
+        <p className="rounded-lg border border-sky-400/20 bg-sky-400/[0.06] px-3 py-2 text-xs leading-5 text-sky-100/80">
+          Cloud view: changes are saved on this device. A newly added symbol stays marked
+          <span className="font-mono text-sky-200"> NO DATA </span>
+          until it is included in a scheduled cloud scan.
+        </p>
+      )}
       <div className="flex gap-2">
         <input
           value={input}

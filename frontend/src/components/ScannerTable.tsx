@@ -2,6 +2,7 @@ import { ArrowDown, ArrowUp, Clock3, RefreshCw, Settings } from 'lucide-react'
 import { useMemo, useState } from 'react'
 import type { ReactNode } from 'react'
 import type { VolSignal } from '../types'
+import { isStaticDataMode } from '../api'
 import { ColumnTooltipTrigger } from './ColumnTooltip'
 import type { ColumnTooltipId } from './columnTooltips'
 import { MetricBadge, earningsPill } from './MetricBadge'
@@ -134,16 +135,21 @@ export function ScannerTable({
             type="button"
             disabled={isLoading}
             onClick={onRunScan}
+            title={
+              isStaticDataMode
+                ? 'Refresh the latest published cloud snapshot'
+                : 'Run a new scan now'
+            }
             className="inline-flex items-center gap-2 rounded-lg border border-accent/40 bg-accent/15 px-4 py-1.5 font-mono text-xs font-semibold uppercase text-accent hover:bg-accent/25 disabled:opacity-40"
           >
             <RefreshCw className={`h-3.5 w-3.5 ${isLoading ? 'animate-spin' : ''}`} />
-            Run scan
+            {isStaticDataMode ? 'Refresh data' : 'Run scan'}
           </button>
         </div>
       </div>
 
       <div className="overflow-x-auto">
-        <table className="min-w-[1100px] w-full border-collapse text-left text-sm">
+        <table className="w-full min-w-[720px] border-collapse text-left text-sm xl:min-w-[1100px]">
           <thead>
             <tr className="border-b border-white/[0.06] text-[11px] uppercase tracking-wide text-gray-500">
               <Th columnId="ticker" k="ticker" label="Ticker" sortKey={sortKey} sortDir={sortDir} onSort={toggleSort} />
@@ -179,6 +185,7 @@ export function ScannerTable({
                 sortKey={sortKey}
                 sortDir={sortDir}
                 onSort={toggleSort}
+                className="hidden xl:table-cell"
               />
               <Th
                 columnId="spread_iv_rv"
@@ -187,6 +194,7 @@ export function ScannerTable({
                 sortKey={sortKey}
                 sortDir={sortDir}
                 onSort={toggleSort}
+                className="hidden lg:table-cell"
               />
               <Th
                 columnId="net_edge"
@@ -204,9 +212,18 @@ export function ScannerTable({
                 sortKey={sortKey}
                 sortDir={sortDir}
                 onSort={toggleSort}
+                className="hidden xl:table-cell"
               />
-              <ThStatic columnId="earnings" label="Earnings" className="px-3 py-2" />
-              <Th columnId="expiry" k="expiry" label="Expiry" sortKey={sortKey} sortDir={sortDir} onSort={toggleSort} />
+              <ThStatic columnId="earnings" label="Earnings" className="hidden px-3 py-2 xl:table-cell" />
+              <Th
+                columnId="expiry"
+                k="expiry"
+                label="Expiry"
+                sortKey={sortKey}
+                sortDir={sortDir}
+                onSort={toggleSort}
+                className="hidden xl:table-cell"
+              />
               <ThStatic columnId="actions" label="Actions" className="px-3 py-2 text-right" />
             </tr>
           </thead>
@@ -237,6 +254,7 @@ function Th({
   sortDir,
   onSort,
   extraIcon,
+  className,
 }: {
   columnId: ColumnTooltipId
   k: SortKey
@@ -245,10 +263,14 @@ function Th({
   sortDir: 'asc' | 'desc'
   onSort: (k: SortKey) => void
   extraIcon?: ReactNode
+  className?: string
 }) {
   const active = sortKey === k
   return (
-    <th className="cursor-pointer select-none px-3 py-2 hover:text-gray-300" onClick={() => onSort(k)}>
+    <th
+      className={`cursor-pointer select-none px-3 py-2 hover:text-gray-300 ${className ?? ''}`}
+      onClick={() => onSort(k)}
+    >
       <ColumnTooltipTrigger columnId={columnId} variant="header">
         <span className="inline-flex items-center gap-1">
           {label}
@@ -383,10 +405,10 @@ function Row({
       <TdTip columnId="iv_grade" className="px-3 py-2">
         {ivGradeBadge(row.iv_grade, row.atm_iv)}
       </TdTip>
-      <TdTip columnId="garch_rv" className="px-3 py-2 font-mono text-xs">
+      <TdTip columnId="garch_rv" className="hidden px-3 py-2 font-mono text-xs xl:table-cell">
         {fmt(row.garch_rv)}
       </TdTip>
-      <TdTip columnId="spread_iv_rv" className="px-3 py-2 font-mono text-xs">
+      <TdTip columnId="spread_iv_rv" className="hidden px-3 py-2 font-mono text-xs lg:table-cell">
         {fmt(row.spread_iv_rv)}
       </TdTip>
       <TdTip columnId="net_edge" className="px-3 py-2">
@@ -403,13 +425,13 @@ function Row({
           ivSource={row.iv_source === 'yfinance' ? 'yfinance' : undefined}
         />
       </TdTip>
-      <TdTip columnId="final_size_pct" className="px-3 py-2 font-mono text-xs">
+      <TdTip columnId="final_size_pct" className="hidden px-3 py-2 font-mono text-xs xl:table-cell">
         {fmt(row.final_size_pct)}
       </TdTip>
-      <TdTip columnId="earnings" className="px-3 py-2">
+      <TdTip columnId="earnings" className="hidden px-3 py-2 xl:table-cell">
         {row.earnings_flag ? earningsPill(row.days_to_earnings) : <span className="text-gray-600">—</span>}
       </TdTip>
-      <TdTip columnId="expiry" className="px-3 py-2 font-mono text-[11px] text-gray-400">
+      <TdTip columnId="expiry" className="hidden px-3 py-2 font-mono text-[11px] text-gray-400 xl:table-cell">
         {row.expiry || '—'}
       </TdTip>
       <TdTip columnId="actions" className="px-3 py-2 text-right">

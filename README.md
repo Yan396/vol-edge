@@ -115,19 +115,24 @@ Open your deployed frontend URL (for example `https://vol-edge.vercel.app`) on p
 - Toggle IBKR on in Settings (only works on local network)
 - Cloud version always uses yfinance mode
 
-## Deploy to GitHub Pages with GitHub Actions
+## Deploy to GitHub Pages and Netlify with GitHub Actions
 
 Live site: `https://yan396.github.io/vol-edge/`
+
+Netlify mirror: `https://vol-edge-dashboard-yuehan.netlify.app/`
 
 - GitHub Pages hosts the Vite frontend from `frontend/dist`.
 - GitHub Actions runs the Python scanner on a weekday cron.
 - The scanner writes `frontend/public/data/*.json` before the frontend build.
 - The Pages site reads `/vol-edge/data/cache.json` in static mode.
+- When Netlify credentials are configured, the same workflow rebuilds for the root path and updates the Netlify mirror from the same scan.
 - Feishu IV Grade A pushes are sent from GitHub Actions when `VOL_EDGE_FEISHU_WEBHOOK` is configured.
+- Watchlist changes made on either static website are saved in that browser. Add symbols to `VOL_EDGE_TICKERS` when they should be scanned every weekday and shared across devices.
 
 Required GitHub repository secrets:
 
 - `VOL_EDGE_FEISHU_WEBHOOK` (optional, for Feishu pushes)
+- `NETLIFY_AUTH_TOKEN` and `NETLIFY_SITE_ID` (optional, for the Netlify mirror)
 
 Optional GitHub repository variable:
 

@@ -13,6 +13,49 @@ import type {
 const client = axios.create({ baseURL: API_BASE })
 export const isStaticDataMode = STATIC_DATA_MODE
 
+const STATIC_WATCHLIST_EDITS_KEY = 'vol_edge_watchlist_edits_v1'
+
+type StaticWatchlistEdits = {
+  added: string[]
+  removed: string[]
+}
+
+function normalizeTicker(ticker: string): string {
+  return ticker.trim().toUpperCase()
+}
+
+function normalizeTickerList(tickers: string[]): string[] {
+  return Array.from(new Set(tickers.map(normalizeTicker).filter(Boolean))).sort()
+}
+
+function readStaticWatchlistEdits(): StaticWatchlistEdits {
+  try {
+    const raw = localStorage.getItem(STATIC_WATCHLIST_EDITS_KEY)
+    if (!raw) return { added: [], removed: [] }
+    const parsed = JSON.parse(raw) as Partial<StaticWatchlistEdits>
+    return {
+      added: normalizeTickerList(Array.isArray(parsed.added) ? parsed.added : []),
+      removed: normalizeTickerList(Array.isArray(parsed.removed) ? parsed.removed : []),
+    }
+  } catch {
+    return { added: [], removed: [] }
+  }
+}
+
+function writeStaticWatchlistEdits(edits: StaticWatchlistEdits): void {
+  try {
+    localStorage.setItem(
+      STATIC_WATCHLIST_EDITS_KEY,
+      JSON.stringify({
+        added: normalizeTickerList(edits.added),
+        removed: normalizeTickerList(edits.removed),
+      }),
+    )
+  } catch {
+    /* Keep the current UI usable when browser storage is unavailable. */
+  }
+}
+
 const staticSettings: AppSettings = {
   ibkr_enabled: false,
   ibkr_host: '127.0.0.1',
@@ -69,7 +112,7 @@ function withLiveStaticStatus(cached: ScanResult): ScanResult {
   }
 }
 
-function emptySignal(ticker: string): VolSignal {
+export function emptySignal(ticker: string): VolSignal {
   return {
     ticker: ticker.toUpperCase(),
     price: 0,
@@ -187,25 +230,49 @@ export async function fetchEdgeHistory(symbol: string, limit = 20) {
 export async function getWatchlistApi(): Promise<string[]> {
   if (STATIC_DATA_MODE) {
     const raw = await readStaticJson<string[] | { tickers?: string[] }>('watchlist.json', [])
-    if (Array.isArray(raw)) return raw
-    if (Array.isArray(raw.tickers)) return raw.tickers
-    const cached = await fetchCachedScan()
-    return cached.signals.map((row) => row.ticker)
+    let base: string[]
+    if (Array.isArray(raw)) base = raw
+    else if (Array.isArray(raw.tickers)) base = raw.tickers
+    else {
+      const cached = await fetchCachedScan()
+      base = cached.signals.map((row) => row.ticker)
+    }
+
+    const edits = readStaticWatchlistEdits()
+    const removed = new Set(edits.removed)
+    return normalizeTickerList([...base, ...edits.added]).filter((ticker) => !removed.has(ticker))
   }
   const { data } = await client.get<{ tickers: string[] }>('/api/watchlist')
   return data.tickers
 }
 
 export async function saveWatchlistApi(tickers: string[]) {
-  if (STATIC_DATA_MODE) return tickers.map((t) => t.trim().toUpperCase()).filter(Boolean)
+  if (STATIC_DATA_MODE) {
+    const raw = await readStaticJson<string[] | { tickers?: string[] }>('watchlist.json', [])
+    const base = normalizeTickerList(Array.isArray(raw) ? raw : raw.tickers ?? [])
+    const next = normalizeTickerList(tickers)
+    const nextSet = new Set(next)
+    const baseSet = new Set(base)
+    writeStaticWatchlistEdits({
+      added: next.filter((ticker) => !baseSet.has(ticker)),
+      removed: base.filter((ticker) => !nextSet.has(ticker)),
+    })
+    return next
+  }
   const { data } = await client.post<{ tickers: string[] }>('/api/watchlist', { tickers })
   return data.tickers
 }
 
 export async function addTickerApi(ticker: string) {
   if (STATIC_DATA_MODE) {
+    const symbol = normalizeTicker(ticker)
+    const edits = readStaticWatchlistEdits()
+    writeStaticWatchlistEdits({
+      added: [...edits.added, symbol],
+      removed: edits.removed.filter((item) => item !== symbol),
+    })
     const cur = await getWatchlistApi()
-    return Array.from(new Set([...cur, ticker.trim().toUpperCase()].filter(Boolean))).sort()
+    return normalizeTickerList([...cur, symbol])
   }
   const { data } = await client.post<{ tickers: string[] }>('/api/watchlist/add', { ticker })
   return data.tickers
@@ -213,8 +280,14 @@ export async function addTickerApi(ticker: string) {
 
 export async function removeTickerApi(symbol: string) {
   if (STATIC_DATA_MODE) {
+    const ticker = normalizeTicker(symbol)
+    const edits = readStaticWatchlistEdits()
+    writeStaticWatchlistEdits({
+      added: edits.added.filter((item) => item !== ticker),
+      removed: [...edits.removed, ticker],
+    })
     const cur = await getWatchlistApi()
-    return cur.filter((t) => t.toUpperCase() !== symbol.toUpperCase())
+    return cur.filter((item) => item !== ticker)
   }
   const { data } = await client.delete<{ tickers: string[] }>(
     `/api/watchlist/${encodeURIComponent(symbol)}`,

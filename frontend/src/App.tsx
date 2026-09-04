@@ -242,6 +242,20 @@ export default function App() {
   const sellTh = settings?.sell_threshold ?? 5
   const buyTh = settings?.buy_threshold ?? -5
 
+  const visibleSignals = useMemo(() => {
+    const wanted = new Set(watchlist.tickers.map((ticker) => ticker.toUpperCase()))
+    const rows = new Map(
+      signals
+        .filter((signal) => watchlist.loading || wanted.has(signal.ticker.toUpperCase()))
+        .map((signal) => [signal.ticker.toUpperCase(), signal]),
+    )
+    for (const ticker of watchlist.tickers) {
+      const symbol = ticker.toUpperCase()
+      if (!rows.has(symbol)) rows.set(symbol, api.emptySignal(symbol))
+    }
+    return Array.from(rows.values())
+  }, [signals, watchlist.loading, watchlist.tickers])
+
   const onSaveSettings = async (patch: Partial<AppSettings>) => {
     const merged = await api.saveSettingsApi(patch)
     setSettings(merged)
@@ -353,7 +367,7 @@ export default function App() {
 
       {view === 'scan' && (
         <ScannerTable
-          signals={signals}
+          signals={visibleSignals}
           isLoading={isLoading}
           lastScanned={lastScanned}
           vixBaseline={vixBaseline}
