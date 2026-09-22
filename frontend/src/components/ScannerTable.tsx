@@ -129,7 +129,7 @@ export function ScannerTable({
             className="inline-flex items-center gap-1 rounded-lg border border-white/[0.1] px-3 py-1.5 font-mono text-xs text-gray-200 hover:bg-white/[0.04]"
           >
             <Settings className="h-3.5 w-3.5" />
-            Settings
+            提醒设置
           </button>
           <button
             type="button"
@@ -143,12 +143,26 @@ export function ScannerTable({
             className="inline-flex items-center gap-2 rounded-lg border border-accent/40 bg-accent/15 px-4 py-1.5 font-mono text-xs font-semibold uppercase text-accent hover:bg-accent/25 disabled:opacity-40"
           >
             <RefreshCw className={`h-3.5 w-3.5 ${isLoading ? 'animate-spin' : ''}`} />
-            {isStaticDataMode ? 'Refresh data' : 'Run scan'}
+            {isStaticDataMode ? '刷新数据' : '开始扫描'}
           </button>
         </div>
       </div>
 
-      <div className="overflow-x-auto">
+      <div className="divide-y divide-white/[0.06] md:hidden">
+        {sorted.map((row, i) => (
+          <MobileRowCard
+            key={row.ticker + i}
+            row={row}
+            index={i}
+            isLoading={isLoading}
+            onSelect={() => onSelectTicker(row.ticker)}
+            onEarningsPlay={() => onOpenEarningsPlay(row.ticker)}
+            onRetry={() => onRetryTicker(row.ticker)}
+          />
+        ))}
+      </div>
+
+      <div className="hidden overflow-x-auto md:block">
         <table className="w-full min-w-[720px] border-collapse text-left text-sm xl:min-w-[1100px]">
           <thead>
             <tr className="border-b border-white/[0.06] text-[11px] uppercase tracking-wide text-gray-500">
@@ -243,6 +257,115 @@ export function ScannerTable({
         </table>
       </div>
     </div>
+  )
+}
+
+function MobileMetric({
+  label,
+  value,
+  tone = 'text-gray-200',
+}: {
+  label: string
+  value: ReactNode
+  tone?: string
+}) {
+  return (
+    <div className="rounded-lg border border-white/[0.06] bg-black/20 px-3 py-2">
+      <div className="text-[10px] uppercase tracking-wide text-gray-500">{label}</div>
+      <div className={`mt-1 font-mono text-sm ${tone}`}>{value}</div>
+    </div>
+  )
+}
+
+function MobileRowCard({
+  row,
+  index,
+  isLoading,
+  onSelect,
+  onEarningsPlay,
+  onRetry,
+}: {
+  row: VolSignal
+  index: number
+  isLoading: boolean
+  onSelect: () => void
+  onEarningsPlay: () => void
+  onRetry: () => void
+}) {
+  const signal = row.signal ?? 'NO_DATA'
+  return (
+    <article
+      className={`animate-row-in bg-white/[0.015] p-4 ${rowBorder(signal)}`}
+      style={{ animationDelay: `${Math.min(index, 12) * 40}ms` }}
+    >
+      <div className="flex items-start justify-between gap-3">
+        <div>
+          <div className="font-mono text-lg font-semibold text-white">{row.ticker}</div>
+          <div className="mt-1 font-mono text-sm text-gray-300">
+            {isLoading
+              ? '更新中…'
+              : (row.price ?? 0).toLocaleString(undefined, { maximumFractionDigits: 2 })}
+          </div>
+        </div>
+        <MetricBadge
+          signal={signal}
+          earningsFlag={row.earnings_flag}
+          ivSource={row.iv_source === 'yfinance' ? 'yfinance' : undefined}
+        />
+      </div>
+
+      <div className="mt-3 grid grid-cols-2 gap-2">
+        <MobileMetric
+          label="净边际"
+          value={fmt(row.net_edge)}
+          tone={
+            row.net_edge >= 5
+              ? 'text-sell'
+              : row.net_edge <= -5
+                ? 'text-buy'
+                : 'text-gray-200'
+          }
+        />
+        <MobileMetric label="ATM IV" value={fmt(row.atm_iv)} />
+        <MobileMetric label="IVR / IVP" value={`${fmt(row.ivr)} / ${fmt(row.ivp)}`} />
+        <MobileMetric
+          label="动量 / IV$"
+          value={
+            <span>
+              {row.momentum_score?.toFixed(1) ?? '—'} · {ivGradeBadge(row.iv_grade, row.atm_iv)}
+            </span>
+          }
+        />
+      </div>
+
+      <div className="mt-3 flex flex-wrap justify-end gap-2">
+        {row.earnings_flag && (
+          <button
+            type="button"
+            onClick={onEarningsPlay}
+            className="rounded border border-amber-400/40 bg-amber-400/10 px-3 py-1.5 font-mono text-[11px] text-amber-200"
+          >
+            财报机会
+          </button>
+        )}
+        {signal === 'NO_DATA' && (
+          <button
+            type="button"
+            onClick={() => void onRetry()}
+            className="rounded border border-sky-400/30 px-3 py-1.5 font-mono text-[11px] text-sky-300"
+          >
+            重新获取
+          </button>
+        )}
+        <button
+          type="button"
+          onClick={onSelect}
+          className="rounded border border-white/[0.1] px-3 py-1.5 font-mono text-[11px] text-gray-200"
+        >
+          查看详情
+        </button>
+      </div>
+    </article>
   )
 }
 

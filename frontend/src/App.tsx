@@ -19,6 +19,7 @@ import { ScannerTable } from './components/ScannerTable'
 import { SettingsPanel } from './components/SettingsPanel'
 import { TickerCard } from './components/TickerCard'
 import { VolChart } from './components/VolChart'
+import { WatchlistManager } from './components/WatchlistManager'
 import { useScannerContext } from './context/ScannerContext'
 import { useWatchlist } from './hooks/useWatchlist'
 import type { AppSettings, EarningsPlayData, MomentumBuyData, MomentumHistoryPoint, VolSignal } from './types'
@@ -366,22 +367,32 @@ export default function App() {
       )}
 
       {view === 'scan' && (
-        <ScannerTable
-          signals={visibleSignals}
-          isLoading={isLoading}
-          lastScanned={lastScanned}
-          vixBaseline={vixBaseline}
-          onRunScan={() => void runScan(watchlist.tickers)}
-          onOpenSettings={() => setSettingsOpen(true)}
-          onSelectTicker={(t) => void openDetail(t, 'overview')}
-          onOpenEarningsPlay={(t) => void openDetail(t, 'earnings')}
-          onRetryTicker={(t) => void retryTicker(t)}
-          autoRefresh={autoRefresh}
-          onAutoRefresh={setAutoRefresh}
-          refreshIntervalMs={refreshIntervalMs}
-          onRefreshIntervalMs={setRefreshIntervalMs}
-          emptyWatchlist={watchlist.tickers.length === 0 && !watchlist.loading}
-        />
+        <div className="space-y-4">
+          <section className="rounded-xl border border-white/[0.08] bg-[#0b0d11]/80 p-4 sm:p-5">
+            <WatchlistManager
+              tickers={watchlist.tickers}
+              loading={watchlist.loading}
+              onAdd={watchlist.addTicker}
+              onRemove={watchlist.removeTicker}
+            />
+          </section>
+          <ScannerTable
+            signals={visibleSignals}
+            isLoading={isLoading}
+            lastScanned={lastScanned}
+            vixBaseline={vixBaseline}
+            onRunScan={() => void runScan(watchlist.tickers)}
+            onOpenSettings={() => setSettingsOpen(true)}
+            onSelectTicker={(t) => void openDetail(t, 'overview')}
+            onOpenEarningsPlay={(t) => void openDetail(t, 'earnings')}
+            onRetryTicker={(t) => void retryTicker(t)}
+            autoRefresh={autoRefresh}
+            onAutoRefresh={setAutoRefresh}
+            refreshIntervalMs={refreshIntervalMs}
+            onRefreshIntervalMs={setRefreshIntervalMs}
+            emptyWatchlist={watchlist.tickers.length === 0 && !watchlist.loading}
+          />
+        </div>
       )}
 
       {view === 'detail' && detailTicker && (
@@ -1144,11 +1155,7 @@ export default function App() {
         open={settingsOpen}
         onClose={() => setSettingsOpen(false)}
         settings={settings}
-        watchlistTickers={watchlist.tickers}
-        watchlistLoading={watchlist.loading}
         onSave={onSaveSettings}
-        onAddTicker={watchlist.addTicker}
-        onRemoveTicker={watchlist.removeTicker}
       />
     </div>
   )

@@ -2,26 +2,17 @@ import { X } from 'lucide-react'
 import { useState } from 'react'
 import type { AppSettings } from '../types'
 import { isStaticDataMode } from '../api'
-import { WatchlistManager } from './WatchlistManager'
 
 export function SettingsPanel({
   open,
   onClose,
   settings,
-  watchlistTickers,
-  watchlistLoading,
   onSave,
-  onAddTicker,
-  onRemoveTicker,
 }: {
   open: boolean
   onClose: () => void
   settings: AppSettings | null
-  watchlistTickers: string[]
-  watchlistLoading: boolean
   onSave: (patch: Partial<AppSettings>) => Promise<void>
-  onAddTicker: (t: string) => Promise<void>
-  onRemoveTicker: (t: string) => Promise<void>
 }) {
   const [saveError, setSaveError] = useState<string | null>(null)
   if (!open) return null
@@ -49,7 +40,7 @@ export function SettingsPanel({
       <button type="button" className="h-full flex-1" aria-label="Close settings" onClick={onClose} />
       <aside className="h-full w-full max-w-md overflow-y-auto border-l border-white/[0.08] bg-[#0b0d11] p-6 shadow-2xl">
         <div className="mb-6 flex items-center justify-between">
-          <h2 className="font-sans text-lg font-semibold text-white">Settings</h2>
+          <h2 className="font-sans text-lg font-semibold text-white">提醒设置</h2>
           <button
             type="button"
             onClick={onClose}
@@ -98,33 +89,26 @@ export function SettingsPanel({
             onClose()
           }}
         >
-          <WatchlistManager
-            tickers={watchlistTickers}
-            loading={watchlistLoading}
-            onAdd={onAddTicker}
-            onRemove={onRemoveTicker}
-          />
-
           {isStaticDataMode ? (
-            <div className="space-y-3 border-t border-white/[0.06] pt-5">
+            <div className="space-y-3">
               <div className="text-xs font-medium uppercase tracking-wide text-gray-500">
-                Feishu cloud delivery
+                飞书异动提醒
               </div>
               <div className="space-y-2 rounded-lg border border-white/[0.08] bg-black/20 p-3 text-xs">
                 <label className="flex items-center justify-between gap-4 text-gray-300">
-                  <span>IV$ Grade A alerts</span>
+                  <span>IV$ Grade A 提醒</span>
                   <input type="checkbox" name="iv_a_push_enabled" defaultChecked={Boolean(s.iv_a_push_enabled)} />
                 </label>
                 <label className="flex items-center justify-between gap-4 text-gray-300">
-                  <span>Full scan summary</span>
+                  <span>完整扫描摘要</span>
                   <input type="checkbox" name="scan_push_enabled" defaultChecked={Boolean(s.scan_push_enabled)} />
                 </label>
                 <label className="flex items-center justify-between gap-4 text-gray-300">
-                  <span>Signal-movement alerts</span>
+                  <span>信号与价格异动</span>
                   <input type="checkbox" name="alert_mode" defaultChecked={s.alert_mode !== false} />
                 </label>
                 <p className="border-t border-white/[0.06] pt-2 leading-5 text-gray-500">
-                  Movement alerts cover signal flips, large net-edge changes, sharp price moves, and new Grade A setups. The Feishu webhook is never sent to the browser.
+                  异动包括信号切换、净边际大幅变化、价格快速波动和新出现的 Grade A。飞书地址不会发送到浏览器。
                 </p>
               </div>
               {saveError && <p className="text-xs text-sell">{saveError}</p>}
@@ -132,7 +116,7 @@ export function SettingsPanel({
                 type="submit"
                 className="w-full rounded-lg border border-accent/40 bg-accent/15 py-2.5 font-mono text-sm font-semibold text-accent hover:bg-accent/25"
               >
-                Save cloud delivery
+                保存提醒设置
               </button>
             </div>
           ) : (
