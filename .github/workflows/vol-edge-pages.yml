@@ -13,14 +13,14 @@ permissions:
   pages: write
   id-token: write
 
-concurrency:
-  group: github-pages
-  cancel-in-progress: false
-
 jobs:
   build:
     runs-on: ubuntu-latest
     timeout-minutes: 45
+    # A Pages environment waiting for approval must not block data scans or Netlify.
+    concurrency:
+      group: vol-edge-scan
+      cancel-in-progress: false
     outputs:
       scan_required: ${{ steps.config.outputs.scan_required }}
 
@@ -30,7 +30,7 @@ jobs:
       VITE_BASE_PATH: "/vol-edge/"
       VITE_CLOUD_CONFIG_URL: "https://vol-edge-dashboard-yuehan.netlify.app/api/vol-edge-config"
       VOL_EDGE_CLOUD_CONFIG_URL: "https://vol-edge-dashboard-yuehan.netlify.app/api/vol-edge-config"
-      VOL_EDGE_CURRENT_MANIFEST_URL: "https://yan396.github.io/vol-edge/data/manifest.json"
+      VOL_EDGE_CURRENT_MANIFEST_URL: "https://vol-edge-dashboard-yuehan.netlify.app/data/manifest.json"
       VOL_EDGE_FALLBACK_TICKERS: ${{ vars.VOL_EDGE_TICKERS }}
       VOL_EDGE_FORCE_SCAN: ${{ github.event_name == 'workflow_dispatch' || github.event.schedule == '30 21 * * 1-5' }}
       VOL_EDGE_PUSH_ROUTINE: ${{ github.event_name == 'workflow_dispatch' || github.event.schedule == '30 21 * * 1-5' }}
@@ -45,6 +45,9 @@ jobs:
       - name: Resolve cloud watchlist
         id: config
         run: python scripts/resolve_cloud_config.py
+
+      - name: Test update safeguards
+        run: python -m unittest discover -s tests -v
 
       - name: Set up Python
         if: steps.config.outputs.scan_required == 'true'
@@ -65,7 +68,7 @@ jobs:
           VOL_EDGE_IV_A_PUSH_ENABLED: ${{ steps.config.outputs.iv_a_push_enabled }}
           VOL_EDGE_SCAN_PUSH_ENABLED: ${{ steps.config.outputs.scan_push_enabled }}
           VOL_EDGE_ALERT_MODE: ${{ steps.config.outputs.alert_mode }}
-          VOL_EDGE_PREVIOUS_CACHE_URL: "https://yan396.github.io/vol-edge/data/cache.json"
+          VOL_EDGE_PREVIOUS_CACHE_URL: "https://vol-edge-dashboard-yuehan.netlify.app/data/cache.json"
         run: python scripts/generate_static_data.py
 
       - name: Set up Node
@@ -105,12 +108,19 @@ jobs:
         if: steps.config.outputs.scan_required == 'true' && env.NETLIFY_AUTH_TOKEN != '' && env.NETLIFY_SITE_ID != ''
         run: npx --yes netlify-cli@latest deploy --prod --no-build --dir=frontend/dist --functions=frontend/netlify/functions --site="$NETLIFY_SITE_ID" --auth="$NETLIFY_AUTH_TOKEN" --message="Scheduled Vol Edge refresh"
 
+      - name: Verify published Netlify API and snapshot
+        if: steps.config.outputs.scan_required == 'true' && env.NETLIFY_AUTH_TOKEN != '' && env.NETLIFY_SITE_ID != ''
+        run: node scripts/verify_netlify.mjs
+
   deploy:
     if: needs.build.outputs.scan_required == 'true'
     environment:
       name: github-pages
       url: ${{ steps.deployment.outputs.page_url }}
     runs-on: ubuntu-latest
+    concurrency:
+      group: github-pages
+      cancel-in-progress: false
     needs: build
     steps:
       - name: Deploy to GitHub Pages

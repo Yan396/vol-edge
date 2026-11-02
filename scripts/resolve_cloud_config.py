@@ -13,15 +13,19 @@ def truthy(value: str | None) -> bool:
     return str(value or "").strip().lower() in {"1", "true", "yes", "on"}
 
 
-def read_json(url: str) -> dict:
+def read_json(url: str, required: bool = False) -> dict:
     if not url:
         return {}
     request = Request(url, headers={"User-Agent": "vol-edge-cloud-sync/1.0"})
     try:
         with urlopen(request, timeout=15) as response:
             value = json.load(response)
-        return value if isinstance(value, dict) else {}
-    except Exception:
+        if not isinstance(value, dict):
+            raise ValueError("Expected a JSON object")
+        return value
+    except Exception as exc:
+        if required:
+            raise RuntimeError("Cloud configuration unavailable; refusing to replace the shared watchlist with defaults") from exc
         return {}
 
 
@@ -46,7 +50,10 @@ def write_output(name: str, value: str) -> None:
 
 
 def main() -> None:
-    cloud = read_json(os.getenv("VOL_EDGE_CLOUD_CONFIG_URL", ""))
+    cloud_url = os.getenv("VOL_EDGE_CLOUD_CONFIG_URL", "")
+    cloud = read_json(cloud_url, required=bool(cloud_url))
+    if cloud_url and not normalize_tickers(cloud.get("tickers")):
+        raise RuntimeError("Cloud configuration has no valid watchlist; scan aborted")
     current = read_json(os.getenv("VOL_EDGE_CURRENT_MANIFEST_URL", ""))
 
     tickers = normalize_tickers(cloud.get("tickers")) or normalize_tickers(

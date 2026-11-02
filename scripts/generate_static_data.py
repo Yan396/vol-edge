@@ -211,6 +211,15 @@ async def run() -> None:
     )
 
     try:
+        # Fresh CI runners must extend the published history, not replace it with
+        # a one-scan history. Local state is still restored in the finally block.
+        previous_url = os.getenv("VOL_EDGE_PREVIOUS_CACHE_URL", "")
+        if previous_url and isinstance(previous_cache, dict) and previous_cache.get("signals"):
+            write_json(ROOT / "backend" / "data" / "cache.json", previous_cache)
+            for name, expected_type in (("scan_history.json", list), ("momentum_history.json", dict)):
+                previous = read_remote_json(previous_url.rsplit("/", 1)[0] + "/" + name, None)
+                if isinstance(previous, expected_type):
+                    write_json(ROOT / "backend" / "data" / name, previous)
         api.save_settings(settings)
         api.save_watchlist(tickers)
 
