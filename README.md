@@ -128,6 +128,10 @@ Netlify mirror: `https://vol-edge-dashboard-yuehan.netlify.app/`
 - The scanner writes `frontend/public/data/*.json` before the frontend build.
 - The Pages site reads `/vol-edge/data/cache.json` in static mode.
 - When Netlify credentials are configured, the same workflow rebuilds for the root path and updates the Netlify mirror from the same scan.
+- Scanning/Netlify and GitHub Pages publication have separate concurrency groups. A pending Pages environment approval must not stall fresh Netlify data; Pages environment protection remains in place.
+- A configured cloud-watchlist endpoint must return valid JSON and a nonempty watchlist. Scans fail closed on an endpoint outage instead of silently dropping user-added tickers.
+- Every Netlify deployment must include `frontend/netlify/functions` as well as `frontend/dist`. Static-only ZIP/drop uploads remove the configuration function and make its URL fall through to the SPA homepage. After publishing, run `node scripts/verify_netlify.mjs` against the matching build to verify both the function and the scan snapshot.
+- Cloud scans reuse published scan/momentum history before adding a new result. Scan timestamps describe execution time, not a guarantee of live quotes while markets are closed.
 - Feishu IV Grade A pushes are sent from GitHub Actions when `VOL_EDGE_FEISHU_WEBHOOK` is configured.
 - Watchlist changes made in the website are shared across devices and included in the next cloud scan. Inputs are validated, the list is capped, and cloud writes are rate-limited.
 - Feishu movement alerts are batched and sent only for signal flips, net-edge moves of at least 5 percentage points, price moves of at least 3%, or a new IV$ Grade A setup.
