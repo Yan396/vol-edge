@@ -77,28 +77,6 @@ jobs:
           VOL_EDGE_PREVIOUS_CACHE_URL: "https://vol-edge-dashboard-yuehan.netlify.app/data/cache.json"
         run: python scripts/generate_static_data.py
 
-      - name: Restore delivered priority alerts
-        if: steps.config.outputs.scan_required == 'true' && steps.config.outputs.priority_enabled == 'true'
-        uses: actions/cache/restore@v4
-        with:
-          path: .vol-edge-alerts/sent.json
-          key: priority-alerts-v1-${{ github.run_id }}-${{ github.run_attempt }}
-          restore-keys: priority-alerts-v1-
-
-      - name: Send new priority alerts
-        id: priority
-        if: steps.config.outputs.scan_required == 'true' && steps.config.outputs.priority_enabled == 'true'
-        env:
-          VOL_EDGE_FEISHU_MEMBER_ID: ${{ secrets.VOL_EDGE_FEISHU_MEMBER_ID }}
-        run: python scripts/send_priority_alerts.py
-
-      - name: Save delivered priority alerts
-        if: steps.priority.outputs.changed == 'true'
-        uses: actions/cache/save@v4
-        with:
-          path: .vol-edge-alerts/sent.json
-          key: priority-alerts-v1-${{ github.run_id }}-${{ github.run_attempt }}
-
       - name: Set up Node
         if: steps.config.outputs.scan_required == 'true'
         uses: actions/setup-node@v4
@@ -110,6 +88,13 @@ jobs:
       - name: Install frontend dependencies
         if: steps.config.outputs.scan_required == 'true'
         run: npm ci --prefix frontend
+
+      - name: Record and settle forward observations
+        if: steps.config.outputs.scan_required == 'true' && steps.config.outputs.priority_enabled == 'true'
+        env:
+          MASSIVE_API_KEY: ${{ secrets.MASSIVE_API_KEY || secrets.POLYGON_API_KEY }}
+          VOL_EDGE_FEISHU_MEMBER_ID: ${{ secrets.VOL_EDGE_FEISHU_MEMBER_ID }}
+        run: python scripts/send_priority_alerts.py
 
       - name: Configure GitHub Pages
         if: steps.config.outputs.scan_required == 'true'
