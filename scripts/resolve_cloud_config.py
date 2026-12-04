@@ -51,7 +51,14 @@ def write_output(name: str, value: str) -> None:
 
 def main() -> None:
     cloud_url = os.getenv("VOL_EDGE_CLOUD_CONFIG_URL", "")
-    cloud = read_json(cloud_url, required=bool(cloud_url))
+    try:
+        cloud = read_json(cloud_url, required=bool(cloud_url))
+    except RuntimeError:
+        recovery_url = os.getenv("VOL_EDGE_SHARED_CONFIG_RECOVERY_URL", "")
+        if not recovery_url:
+            raise
+        # The previous function deployment reads the same site-scoped Netlify Blob.
+        cloud = read_json(recovery_url, required=True)
     if cloud_url and not normalize_tickers(cloud.get("tickers")):
         raise RuntimeError("Cloud configuration has no valid watchlist; scan aborted")
     current = read_json(os.getenv("VOL_EDGE_CURRENT_MANIFEST_URL", ""))
@@ -78,6 +85,7 @@ def main() -> None:
         "iv_a_push_enabled",
         "true" if push_routine and settings.get("iv_a_push_enabled") is not False else "false",
     )
+    write_output("priority_enabled", "true" if settings.get("iv_a_push_enabled") is not False else "false")
     write_output("alert_mode", "true" if alert_mode else "false")
 
 
