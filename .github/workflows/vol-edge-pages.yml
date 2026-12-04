@@ -1,6 +1,11 @@
 name: Vol Edge Cloud Scan
 
 on:
+  push:
+    branches: [main]
+    paths:
+      - ".github/workflows/vol-edge-pages.yml"
+      - "scripts/send_priority_alerts.py"
   workflow_dispatch:
   schedule:
     # Weekdays after the US cash session. 21:30 UTC is 17:30 ET in summer and 16:30 ET in winter.
@@ -30,6 +35,7 @@ jobs:
       VITE_BASE_PATH: "/vol-edge/"
       VITE_CLOUD_CONFIG_URL: "https://vol-edge-dashboard-yuehan.netlify.app/api/vol-edge-config"
       VOL_EDGE_CLOUD_CONFIG_URL: "https://vol-edge-dashboard-yuehan.netlify.app/api/vol-edge-config"
+      VOL_EDGE_SHARED_CONFIG_RECOVERY_URL: "https://6b09fcaab5b3b4041183f1a0--vol-edge-dashboard-yuehan.netlify.app/api/vol-edge-config"
       VOL_EDGE_CURRENT_MANIFEST_URL: "https://vol-edge-dashboard-yuehan.netlify.app/data/manifest.json"
       VOL_EDGE_FALLBACK_TICKERS: ${{ vars.VOL_EDGE_TICKERS }}
       VOL_EDGE_FORCE_SCAN: ${{ github.event_name == 'workflow_dispatch' || github.event.schedule == '30 21 * * 1-5' }}
@@ -65,11 +71,33 @@ jobs:
         env:
           VOL_EDGE_TICKERS: ${{ steps.config.outputs.tickers }}
           VOL_EDGE_CLOUD_REVISION: ${{ steps.config.outputs.cloud_revision }}
-          VOL_EDGE_IV_A_PUSH_ENABLED: ${{ steps.config.outputs.iv_a_push_enabled }}
-          VOL_EDGE_SCAN_PUSH_ENABLED: ${{ steps.config.outputs.scan_push_enabled }}
-          VOL_EDGE_ALERT_MODE: ${{ steps.config.outputs.alert_mode }}
+          VOL_EDGE_IV_A_PUSH_ENABLED: "false"
+          VOL_EDGE_SCAN_PUSH_ENABLED: "false"
+          VOL_EDGE_ALERT_MODE: "false"
           VOL_EDGE_PREVIOUS_CACHE_URL: "https://vol-edge-dashboard-yuehan.netlify.app/data/cache.json"
         run: python scripts/generate_static_data.py
+
+      - name: Restore delivered priority alerts
+        if: steps.config.outputs.scan_required == 'true' && steps.config.outputs.priority_enabled == 'true'
+        uses: actions/cache/restore@v4
+        with:
+          path: .vol-edge-alerts/sent.json
+          key: priority-alerts-v1-${{ github.run_id }}-${{ github.run_attempt }}
+          restore-keys: priority-alerts-v1-
+
+      - name: Send new priority alerts
+        id: priority
+        if: steps.config.outputs.scan_required == 'true' && steps.config.outputs.priority_enabled == 'true'
+        env:
+          VOL_EDGE_FEISHU_MEMBER_ID: ${{ secrets.VOL_EDGE_FEISHU_MEMBER_ID }}
+        run: python scripts/send_priority_alerts.py
+
+      - name: Save delivered priority alerts
+        if: steps.priority.outputs.changed == 'true'
+        uses: actions/cache/save@v4
+        with:
+          path: .vol-edge-alerts/sent.json
+          key: priority-alerts-v1-${{ github.run_id }}-${{ github.run_attempt }}
 
       - name: Set up Node
         if: steps.config.outputs.scan_required == 'true'
