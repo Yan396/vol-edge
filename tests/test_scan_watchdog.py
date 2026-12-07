@@ -27,9 +27,12 @@ class WatchdogTests(unittest.TestCase):
             send.assert_not_called()
 
     def test_idle_due_scanner_dispatched_once(self):
-        response = io.BytesIO(b''); response.status = 204
-        with patch.dict(os.environ, {'GITHUB_TOKEN': 'test-only'}), patch.object(watchdog, 'read_json', side_effect=[{}, {'workflow_runs': []}]), patch.object(watchdog, 'urlopen', return_value=response) as send:
-            self.assertEqual(watchdog.run(self.now), 'recovery_dispatched')
-            self.assertEqual(send.call_count, 1)
-            self.assertEqual(send.call_args.args[0].method, 'POST')
-            self.assertEqual(send.call_args.args[0].data, b'{"ref": "main"}')
+        for status in (200, 204):
+            with self.subTest(status=status):
+                response = io.BytesIO(b'')
+                response.status = status
+                with patch.dict(os.environ, {'GITHUB_TOKEN': 'test-only'}), patch.object(watchdog, 'read_json', side_effect=[{}, {'workflow_runs': []}]), patch.object(watchdog, 'urlopen', return_value=response) as send:
+                    self.assertEqual(watchdog.run(self.now), 'recovery_dispatched')
+                    self.assertEqual(send.call_count, 1)
+                    self.assertEqual(send.call_args.args[0].method, 'POST')
+                    self.assertEqual(send.call_args.args[0].data, b'{"ref": "main"}')

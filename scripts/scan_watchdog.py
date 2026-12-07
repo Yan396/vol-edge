@@ -32,7 +32,7 @@ def recovery_due(manifest: dict, now: datetime) -> bool:
         session = scanned.astimezone(ZoneInfo('America/New_York'))
         age = (now - scanned).total_seconds()
         return not (session.date() == local.date() and session.time() >= time(9, 30) and 0 <= age < 17 * 60)
-    except (TypeError, ValueError):
+    except (AttributeError, TypeError, ValueError):
         return True
 
 
@@ -49,7 +49,7 @@ def run(now: datetime | None = None) -> str:
         return 'snapshot_recent'
     token = os.environ['GITHUB_TOKEN']
     base = f'https://api.github.com/repos/{REPO}/actions'
-    runs = read_json(f'{base}/workflows/{WORKFLOW}/runs?per_page=20', token)['workflow_runs']
+    runs = read_json(f'{base}/workflows/{WORKFLOW}/runs?branch=main&per_page=20', token)['workflow_runs']
     for current in runs:
         if current.get('status') == 'completed' or current.get('head_branch') != 'main':
             continue
@@ -57,16 +57,21 @@ def run(now: datetime | None = None) -> str:
         if not 0 <= age < 15 * 60:
             continue
         jobs = read_json(f"{base}/runs/{current['id']}/jobs", token)['jobs']
-        if not jobs or any(job['name'] == 'build' and job['status'] in ('queued', 'in_progress') for job in jobs):
+        if not jobs or any(job['name'] == 'build' and job['status'] != 'completed' for job in jobs):
             return 'scan_already_running'
     request = Request(
         f'{base}/workflows/{WORKFLOW}/dispatches',
         data=json.dumps({'ref': 'main'}).encode(),
-        headers={'Authorization': f'Bearer {token}', 'Content-Type': 'application/json', 'User-Agent': 'vol-edge-watchdog'},
+        headers={
+            'Authorization': f'Bearer {token}',
+            'Accept': 'application/vnd.github+json',
+            'Content-Type': 'application/json',
+            'User-Agent': 'vol-edge-watchdog',
+        },
         method='POST',
     )
     with urlopen(request, timeout=20) as response:
-        if response.status != 204:
+        if response.status not in (200, 204):
             raise RuntimeError(f'Scan dispatch rejected: HTTP {response.status}')
     return 'recovery_dispatched'
 
