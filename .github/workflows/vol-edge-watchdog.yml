@@ -1,0 +1,22 @@
+name: Vol Edge Scan Watchdog
+on:
+  workflow_dispatch:
+  schedule:
+    # Separate UTC registration from the primary New York schedule.
+    - cron: '4-59/5 13-21 * * 1-5'
+permissions:
+  contents: read
+  actions: write
+concurrency:
+  group: vol-edge-scan-watchdog
+  cancel-in-progress: false
+jobs:
+  recover:
+    runs-on: ubuntu-latest
+    timeout-minutes: 3
+    steps:
+      - uses: actions/checkout@v4
+      - name: Recover only a due, idle scanner
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+        run: python scripts/scan_watchdog.py
