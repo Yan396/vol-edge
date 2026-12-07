@@ -5,13 +5,19 @@ on:
     branches: [main]
     paths:
       - ".github/workflows/vol-edge-pages.yml"
-      - "scripts/send_priority_alerts.py"
+      - "scripts/**"
+      - "backend/**"
+      - "frontend/**"
+      - "tests/**"
+      - "netlify.toml"
   workflow_dispatch:
   schedule:
     # Weekdays after the US cash session. 21:30 UTC is 17:30 ET in summer and 16:30 ET in winter.
     - cron: "30 21 * * 1-5"
-    # Intraday monitoring while alerts are enabled.
-    - cron: "7,37 13-22 * * 1-5"
+    # Probe every five minutes; the resolver scans when the snapshot is due.
+    # New York time follows DST. Actual execution is checked again after queuing.
+    - cron: "2-57/5 9-16 * * 1-5"
+      timezone: "America/New_York"
 
 permissions:
   contents: read
@@ -21,7 +27,7 @@ permissions:
 jobs:
   build:
     runs-on: ubuntu-latest
-    timeout-minutes: 45
+    timeout-minutes: 15
     # A Pages environment waiting for approval must not block data scans or Netlify.
     concurrency:
       group: vol-edge-scan
@@ -38,7 +44,8 @@ jobs:
       VOL_EDGE_SHARED_CONFIG_RECOVERY_URL: "https://6b09fcaab5b3b4041183f1a0--vol-edge-dashboard-yuehan.netlify.app/api/vol-edge-config"
       VOL_EDGE_CURRENT_MANIFEST_URL: "https://vol-edge-dashboard-yuehan.netlify.app/data/manifest.json"
       VOL_EDGE_FALLBACK_TICKERS: ${{ vars.VOL_EDGE_TICKERS }}
-      VOL_EDGE_FORCE_SCAN: ${{ github.event_name == 'workflow_dispatch' || github.event.schedule == '30 21 * * 1-5' }}
+      VOL_EDGE_FORCE_SCAN: ${{ github.event_name == 'push' || github.event_name == 'workflow_dispatch' || github.event.schedule == '30 21 * * 1-5' }}
+      VOL_EDGE_DISABLE_ALERTS: ${{ github.event_name == 'push' }}
       VOL_EDGE_PUSH_ROUTINE: ${{ github.event_name == 'workflow_dispatch' || github.event.schedule == '30 21 * * 1-5' }}
       VOL_EDGE_FEISHU_WEBHOOK: ${{ secrets.VOL_EDGE_FEISHU_WEBHOOK }}
       NETLIFY_AUTH_TOKEN: ${{ secrets.NETLIFY_AUTH_TOKEN }}
@@ -103,13 +110,17 @@ jobs:
         if: steps.config.outputs.scan_required == 'true'
         uses: actions/setup-node@v4
         with:
-          node-version: "20"
+          node-version: "22"
           cache: "npm"
           cache-dependency-path: frontend/package-lock.json
 
       - name: Install frontend dependencies
         if: steps.config.outputs.scan_required == 'true'
         run: npm ci --prefix frontend
+
+      - name: Test snapshot freshness and browser refresh
+        if: steps.config.outputs.scan_required == 'true'
+        run: npm test --prefix frontend
 
       - name: Configure GitHub Pages
         if: steps.config.outputs.scan_required == 'true'
@@ -118,6 +129,10 @@ jobs:
       - name: Build frontend
         if: steps.config.outputs.scan_required == 'true'
         run: npm run build --prefix frontend
+
+      - name: Record deployed frontend version
+        if: steps.config.outputs.scan_required == 'true'
+        run: python scripts/write_build_info.py
 
       - name: Upload GitHub Pages artifact
         if: steps.config.outputs.scan_required == 'true'
@@ -130,7 +145,7 @@ jobs:
         env:
           VITE_STATIC_DATA_BASE: "/data"
           VITE_BASE_PATH: "/"
-        run: npm run build --prefix frontend
+        run: npm run build --prefix frontend && python scripts/write_build_info.py
 
       - name: Deploy Netlify mirror
         if: steps.config.outputs.scan_required == 'true' && env.NETLIFY_AUTH_TOKEN != '' && env.NETLIFY_SITE_ID != ''

@@ -23,6 +23,7 @@ import { WatchlistManager } from './components/WatchlistManager'
 import { useScannerContext } from './context/ScannerContext'
 import { useWatchlist } from './hooks/useWatchlist'
 import type { AppSettings, EarningsPlayData, MomentumBuyData, MomentumHistoryPoint, VolSignal } from './types'
+import { formatScanTime, isSnapshotStale } from './scanFreshness'
 
 const MOMENTUM_KEY = 'momentum_history'
 
@@ -96,6 +97,8 @@ export default function App() {
   const [earningsPlay, setEarningsPlay] = useState<EarningsPlayData | null>(null)
   const [momentumBuy, setMomentumBuy] = useState<MomentumBuyData | null>(null)
   const [momentumHistory, setMomentumHistory] = useState<MomentumHistoryPoint[]>([])
+  const displayedTimestamp = view === 'detail' ? detailSignal?.timestamp || lastScanned : lastScanned
+  const hideStaleData = (isStale || isSnapshotStale(displayedTimestamp)) && marketOpen !== false
 
   const reloadSettings = useCallback(async () => {
     try {
@@ -343,26 +346,25 @@ export default function App() {
         </div>
       )}
 
-      {isStale && view === 'scan' && signals.length > 0 && (
-        <div className="mb-4 flex items-center gap-2 rounded-lg border border-amber-500/25 bg-amber-500/5 px-4 py-2 text-sm text-amber-100">
+      {hideStaleData && (
+        <div role="status" className="mb-4 flex flex-wrap items-center gap-2 rounded-lg border border-amber-500/40 bg-amber-500/10 px-4 py-3 text-sm text-amber-100">
           <AlertTriangle className="h-4 w-4 shrink-0" />
-          {api.isStaticDataMode
-            ? 'Hosted scan is older than 30 minutes — figures are from the latest scheduled snapshot.'
-            : 'Data may be stale (older than 30 minutes). Run a fresh scan.'}
+          <span>数据已过期或尚未收到本场扫描，旧价格和信号已隐藏。最后成功扫描：{formatScanTime(displayedTimestamp)}。{api.isStaticDataMode ? '正在等待云端更新。' : '请开始新扫描。'}</span>
+          {view === 'detail' && <button type="button" className="underline" onClick={() => setView('scan')}>回到扫描列表</button>}
         </div>
       )}
 
       {marketOpen === true && (
         <div className="mb-4 flex items-center gap-2 rounded-lg border border-emerald-500/30 bg-emerald-500/[0.08] px-4 py-2 text-sm text-emerald-100">
           <Clock3 className="h-4 w-4 shrink-0" />
-          Market open · Regular session 09:30–16:00 ET
+          开盘时段 · 09:30–16:00 ET · {api.isStaticDataMode ? '云端约每15分钟扫描，页面自动同步；Yahoo Finance 非逐笔实时行情' : '本地扫描'}
         </div>
       )}
 
       {marketOpen === false && (
         <div className="mb-4 flex items-center gap-2 rounded-lg border border-yellow-500/35 bg-yellow-500/10 px-4 py-2 text-sm text-yellow-100">
           <AlertTriangle className="h-4 w-4 shrink-0" />
-          Market closed · Regular session Mon–Fri 09:30–16:00 ET
+          休市时段 · 当前为上次扫描快照（{formatScanTime(lastScanned)}），价格和信号仅作历史参考
         </div>
       )}
 
@@ -377,7 +379,7 @@ export default function App() {
             />
           </section>
           <ScannerTable
-            signals={visibleSignals}
+            signals={hideStaleData ? [] : visibleSignals}
             isLoading={isLoading}
             lastScanned={lastScanned}
             vixBaseline={vixBaseline}
@@ -391,11 +393,12 @@ export default function App() {
             refreshIntervalMs={refreshIntervalMs}
             onRefreshIntervalMs={setRefreshIntervalMs}
             emptyWatchlist={watchlist.tickers.length === 0 && !watchlist.loading}
+            waitingForFreshData={hideStaleData}
           />
         </div>
       )}
 
-      {view === 'detail' && detailTicker && (
+      {view === 'detail' && detailTicker && !hideStaleData && (
         <div className={`space-y-4 ${detailSignal?.earnings_flag ? 'opacity-95' : ''}`}>
           <button
             type="button"

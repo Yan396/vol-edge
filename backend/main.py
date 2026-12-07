@@ -1,7 +1,7 @@
 import asyncio
 import json
 import os
-from datetime import datetime
+from datetime import datetime, timezone
 from typing import Any, Optional
 from zoneinfo import ZoneInfo
 
@@ -90,7 +90,9 @@ def _is_stale_scan(scanned_at: str) -> bool:
         ts = datetime.fromisoformat(scanned_at)
     except Exception:
         return True
-    return (datetime.now() - ts).total_seconds() > 1800
+    ts = ts.astimezone(timezone.utc)
+    age = (datetime.now(timezone.utc) - ts).total_seconds()
+    return age < -60 or age > 1800
 
 
 def load_watchlist() -> list[str]:
@@ -210,7 +212,7 @@ async def run_parallel_scan(tickers: list[str], use_ibkr: bool, persist_cache: b
         "signals": list(results),
         "vix_baseline": vix_baseline,
         "market_open": market_open,
-        "scanned_at": datetime.now().isoformat(),
+        "scanned_at": datetime.now(timezone.utc).isoformat(),
         "count": len(results),
     }
     if persist_cache:
@@ -401,6 +403,10 @@ def api_scan_cached():
     if scan_cache:
         out = dict(scan_cache)
         out["is_stale"] = _is_stale_scan(str(out.get("scanned_at", "")))
+        try:
+            out["scanned_at"] = datetime.fromisoformat(out["scanned_at"]).astimezone(timezone.utc).isoformat()
+        except (TypeError, ValueError):
+            pass
         return out
     return {"signals": [], "vix_baseline": 0, "scanned_at": "", "count": 0, "is_stale": True}
 

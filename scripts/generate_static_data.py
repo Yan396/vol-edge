@@ -14,6 +14,7 @@ ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
 
 from backend import main as api  # noqa: E402
+from scripts.scan_validation import validate_scan  # noqa: E402
 
 
 PUBLIC_DATA_DIR = ROOT / "frontend" / "public" / "data"
@@ -224,6 +225,7 @@ async def run() -> None:
         api.save_watchlist(tickers)
 
         scan = await api.run_parallel_scan(tickers, use_ibkr=False, persist_cache=True)
+        valid_count = validate_scan(scan, tickers)
         scan["scanned_at"] = datetime.now(timezone.utc).isoformat()
         scan["is_stale"] = False
 
@@ -256,6 +258,8 @@ async def run() -> None:
                 "cloud_revision": int(os.getenv("VOL_EDGE_CLOUD_REVISION", "0") or 0),
                 "tickers": tickers,
                 "count": len(scan.get("signals", [])),
+                "valid_count": valid_count,
+                "failed_count": len(tickers) - valid_count,
                 "scanned_at": scan.get("scanned_at", ""),
                 "feishu_iv_a_enabled": bool(settings.get("iv_a_push_enabled") and webhook),
                 "feishu_scan_enabled": bool(settings.get("scan_push_enabled") and webhook),

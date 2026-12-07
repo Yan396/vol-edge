@@ -1,6 +1,7 @@
 import axios from 'axios'
 import { API_BASE, STATIC_DATA_BASE, STATIC_DATA_MODE } from './config'
 import { isUsMarketOpenAt, US_MARKET_TIME_ZONE } from './marketHours'
+import { isSnapshotStale, normalizeScanTimestamp } from './scanFreshness'
 import type {
   AppSettings,
   EarningsPlayData,
@@ -15,7 +16,7 @@ export const isStaticDataMode = STATIC_DATA_MODE
 
 const STATIC_WATCHLIST_EDITS_KEY = 'vol_edge_watchlist_edits_v1'
 const CLOUD_CONFIG_URL =
-  String(import.meta.env.VITE_CLOUD_CONFIG_URL || '').trim() || '/api/vol-edge-config'
+  String(import.meta.env?.VITE_CLOUD_CONFIG_URL || '').trim() || '/api/vol-edge-config'
 
 type CloudConfig = {
   tickers: string[]
@@ -113,19 +114,12 @@ async function readStaticJson<T>(file: string, fallback?: T): Promise<T> {
   return (await res.json()) as T
 }
 
-function normalizeStaticTimestamp(value: string | undefined): string | undefined {
-  if (!value || !/[T ]/.test(value) || /(?:Z|[+-]\d{2}:?\d{2})$/i.test(value)) return value
-  return `${value}Z`
-}
-
 function withLiveStaticStatus(cached: ScanResult): ScanResult {
-  const scannedAt = normalizeStaticTimestamp(cached.scanned_at) || ''
-  const scannedAtMs = Date.parse(scannedAt)
-  const ageMs = Date.now() - scannedAtMs
+  const scannedAt = normalizeScanTimestamp(cached.scanned_at)
   const signals = cached.signals.map((signal) => ({
     ...signal,
-    timestamp: normalizeStaticTimestamp(signal.timestamp) || '',
-    iv_timestamp: normalizeStaticTimestamp(signal.iv_timestamp),
+    timestamp: normalizeScanTimestamp(signal.timestamp),
+    iv_timestamp: normalizeScanTimestamp(signal.iv_timestamp),
   }))
 
   return {
@@ -133,7 +127,7 @@ function withLiveStaticStatus(cached: ScanResult): ScanResult {
     signals,
     scanned_at: scannedAt,
     market_open: isUsMarketOpenAt(),
-    is_stale: !Number.isFinite(scannedAtMs) || ageMs > 30 * 60 * 1000,
+    is_stale: isSnapshotStale(scannedAt),
   }
 }
 

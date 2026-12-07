@@ -6,6 +6,7 @@ import { isStaticDataMode } from '../api'
 import { ColumnTooltipTrigger } from './ColumnTooltip'
 import type { ColumnTooltipId } from './columnTooltips'
 import { MetricBadge, earningsPill } from './MetricBadge'
+import { formatScanTime } from '../scanFreshness'
 
 type SortKey = keyof VolSignal | 'none'
 
@@ -24,6 +25,7 @@ export function ScannerTable({
   refreshIntervalMs,
   onRefreshIntervalMs,
   emptyWatchlist,
+  waitingForFreshData,
 }: {
   signals: VolSignal[]
   isLoading: boolean
@@ -39,6 +41,7 @@ export function ScannerTable({
   refreshIntervalMs: number
   onRefreshIntervalMs: (v: number) => void
   emptyWatchlist: boolean
+  waitingForFreshData: boolean
 }) {
   const [sortKey, setSortKey] = useState<SortKey>('net_edge')
   const [sortDir, setSortDir] = useState<'asc' | 'desc'>('desc')
@@ -98,10 +101,10 @@ export function ScannerTable({
           </h1>
           <p className="mt-0.5 font-mono text-[11px] text-gray-500">
             VIX baseline (dynamic):{' '}
-            <span className="text-accent">{vixBaseline.toFixed(2)}%</span>
+            <span className="text-accent">{waitingForFreshData ? '—' : `${vixBaseline.toFixed(2)}%`}</span>
             <span className="ml-3 text-gray-600">
               Last scan:{' '}
-              {lastScanned ? `${minsAgo ?? 0} min ago (${new Date(lastScanned).toLocaleString()})` : '—'}
+              {lastScanned ? `${formatScanTime(lastScanned)} · ${minsAgo ?? 0}分钟前` : '—'}
             </span>
           </p>
         </div>
@@ -112,7 +115,7 @@ export function ScannerTable({
               checked={autoRefresh}
               onChange={(e) => onAutoRefresh(e.target.checked)}
             />
-            Auto
+            {isStaticDataMode ? '自动同步' : 'Auto'}
           </label>
           <select
             value={refreshIntervalMs}
@@ -148,7 +151,9 @@ export function ScannerTable({
         </div>
       </div>
 
-      <div className="divide-y divide-white/[0.06] md:hidden">
+      {waitingForFreshData && <div className="px-4 py-10 text-center text-sm text-amber-100" role="status">等待新扫描结果；更新后自动显示。</div>}
+
+      {!waitingForFreshData && <div className="divide-y divide-white/[0.06] md:hidden">
         {sorted.map((row, i) => (
           <MobileRowCard
             key={row.ticker + i}
@@ -160,10 +165,10 @@ export function ScannerTable({
             onRetry={() => onRetryTicker(row.ticker)}
           />
         ))}
-      </div>
+      </div>}
 
-      <div className="hidden overflow-x-auto md:block">
-        <table className="w-full min-w-[720px] border-collapse text-left text-sm xl:min-w-[1100px]">
+      {!waitingForFreshData && <div className="hidden overflow-x-auto md:block" aria-label="完整指标表，窄窗口可横向滚动">
+        <table className="w-full min-w-[1320px] border-collapse text-left text-sm">
           <thead>
             <tr className="border-b border-white/[0.06] text-[11px] uppercase tracking-wide text-gray-500">
               <Th columnId="ticker" k="ticker" label="Ticker" sortKey={sortKey} sortDir={sortDir} onSort={toggleSort} />
@@ -199,7 +204,6 @@ export function ScannerTable({
                 sortKey={sortKey}
                 sortDir={sortDir}
                 onSort={toggleSort}
-                className="hidden xl:table-cell"
               />
               <Th
                 columnId="spread_iv_rv"
@@ -208,7 +212,6 @@ export function ScannerTable({
                 sortKey={sortKey}
                 sortDir={sortDir}
                 onSort={toggleSort}
-                className="hidden lg:table-cell"
               />
               <Th
                 columnId="net_edge"
@@ -226,9 +229,8 @@ export function ScannerTable({
                 sortKey={sortKey}
                 sortDir={sortDir}
                 onSort={toggleSort}
-                className="hidden xl:table-cell"
               />
-              <ThStatic columnId="earnings" label="Earnings" className="hidden px-3 py-2 xl:table-cell" />
+              <ThStatic columnId="earnings" label="Earnings" className="px-3 py-2" />
               <Th
                 columnId="expiry"
                 k="expiry"
@@ -236,7 +238,6 @@ export function ScannerTable({
                 sortKey={sortKey}
                 sortDir={sortDir}
                 onSort={toggleSort}
-                className="hidden xl:table-cell"
               />
               <ThStatic columnId="actions" label="Actions" className="px-3 py-2 text-right" />
             </tr>
@@ -255,7 +256,7 @@ export function ScannerTable({
             ))}
           </tbody>
         </table>
-      </div>
+      </div>}
     </div>
   )
 }
@@ -528,10 +529,10 @@ function Row({
       <TdTip columnId="iv_grade" className="px-3 py-2">
         {ivGradeBadge(row.iv_grade, row.atm_iv)}
       </TdTip>
-      <TdTip columnId="garch_rv" className="hidden px-3 py-2 font-mono text-xs xl:table-cell">
+      <TdTip columnId="garch_rv" className="px-3 py-2 font-mono text-xs">
         {fmt(row.garch_rv)}
       </TdTip>
-      <TdTip columnId="spread_iv_rv" className="hidden px-3 py-2 font-mono text-xs lg:table-cell">
+      <TdTip columnId="spread_iv_rv" className="px-3 py-2 font-mono text-xs">
         {fmt(row.spread_iv_rv)}
       </TdTip>
       <TdTip columnId="net_edge" className="px-3 py-2">
@@ -548,13 +549,13 @@ function Row({
           ivSource={row.iv_source === 'yfinance' ? 'yfinance' : undefined}
         />
       </TdTip>
-      <TdTip columnId="final_size_pct" className="hidden px-3 py-2 font-mono text-xs xl:table-cell">
+      <TdTip columnId="final_size_pct" className="px-3 py-2 font-mono text-xs">
         {fmt(row.final_size_pct)}
       </TdTip>
-      <TdTip columnId="earnings" className="hidden px-3 py-2 xl:table-cell">
+      <TdTip columnId="earnings" className="px-3 py-2">
         {row.earnings_flag ? earningsPill(row.days_to_earnings) : <span className="text-gray-600">—</span>}
       </TdTip>
-      <TdTip columnId="expiry" className="hidden px-3 py-2 font-mono text-[11px] text-gray-400 xl:table-cell">
+      <TdTip columnId="expiry" className="px-3 py-2 font-mono text-[11px] text-gray-400">
         {row.expiry || '—'}
       </TdTip>
       <TdTip columnId="actions" className="px-3 py-2 text-right">

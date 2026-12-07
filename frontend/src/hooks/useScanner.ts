@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
 import type { VolSignal } from '../types'
 import * as api from '../api'
+import { isSnapshotStale, normalizeScanTimestamp } from '../scanFreshness'
 
 export interface UseScannerReturn {
   signals: VolSignal[]
@@ -30,12 +31,14 @@ export function useScanner(): UseScannerReturn {
   const [isLoading, setIsLoading] = useState(false)
   const [lastScanned, setLastScanned] = useState<string | null>(null)
   const [vixBaseline, setVixBaseline] = useState(0)
-  const [autoRefresh, setAutoRefresh] = useState(false)
-  const [refreshIntervalMs, setRefreshIntervalMs] = useState(300000)
+  const [autoRefresh, setAutoRefresh] = useState(api.isStaticDataMode)
+  const [refreshIntervalMs, setRefreshIntervalMs] = useState(api.isStaticDataMode ? 60000 : 300000)
   const [connectionError, setConnectionError] = useState<string | null>(null)
   const [marketOpen, setMarketOpen] = useState<boolean | null>(null)
   const [isStale, setIsStale] = useState(true)
+  const [clock, setClock] = useState(Date.now())
   const timerRef = useRef<ReturnType<typeof setInterval> | null>(null)
+  const requestInFlight = useRef(false)
 
   const saveScanToStorage = useCallback((result: {
     signals: VolSignal[]
@@ -66,15 +69,10 @@ export function useScanner(): UseScannerReturn {
         savedAt?: string
       }
       if (!parsed.signals || !parsed.scanned_at) return
-      const scanTime = Date.parse(parsed.scanned_at)
-      const savedTime = Date.parse(parsed.savedAt || '')
-      const freshnessTime = Number.isFinite(scanTime) ? scanTime : savedTime
-      const ageMinutes =
-        Number.isFinite(freshnessTime) ? (Date.now() - freshnessTime) / 60000 : Infinity
       setSignals(parsed.signals)
-      setLastScanned(parsed.scanned_at)
+      setLastScanned(normalizeScanTimestamp(parsed.scanned_at))
       setVixBaseline(parsed.vix_baseline ?? 0)
-      setIsStale(ageMinutes > 30)
+      setIsStale(isSnapshotStale(parsed.scanned_at))
     } catch {
       /* ignore parse errors */
     }
@@ -83,10 +81,12 @@ export function useScanner(): UseScannerReturn {
   const clearConnectionError = useCallback(() => setConnectionError(null), [])
 
   const loadCached = useCallback(async () => {
+    if (requestInFlight.current) return
+    requestInFlight.current = true
     try {
       const data = await api.fetchCachedScan()
       setSignals(data.signals as VolSignal[])
-      setLastScanned(data.scanned_at || null)
+      setLastScanned(normalizeScanTimestamp(data.scanned_at) || null)
       setVixBaseline(data.vix_baseline ?? 0)
       setIsStale(Boolean((data as { is_stale?: boolean }).is_stale))
       if (typeof data.market_open === 'boolean') setMarketOpen(data.market_open)
@@ -97,11 +97,15 @@ export function useScanner(): UseScannerReturn {
       })
       setConnectionError(null)
     } catch {
-      setConnectionError('Backend unreachable — showing empty state until connection returns.')
+      setConnectionError('数据更新暂时失败，正在重试；请留意最后成功扫描时间。')
+    } finally {
+      requestInFlight.current = false
     }
   }, [])
 
   const runScan = useCallback(async (tickers?: string[]) => {
+    if (requestInFlight.current) return
+    requestInFlight.current = true
     setIsLoading(true)
     setConnectionError(null)
     try {
@@ -120,7 +124,7 @@ export function useScanner(): UseScannerReturn {
         }
       }
       setSignals(nextSignals)
-      setLastScanned(data.scanned_at || null)
+      setLastScanned(normalizeScanTimestamp(data.scanned_at) || null)
       setVixBaseline(data.vix_baseline ?? 0)
       setIsStale(Boolean((data as { is_stale?: boolean }).is_stale))
       if (typeof data.market_open === 'boolean') setMarketOpen(data.market_open)
@@ -130,12 +134,12 @@ export function useScanner(): UseScannerReturn {
         vix_baseline: data.vix_baseline ?? 0,
       })
     } catch {
-      setConnectionError('Scan failed — check that the API is running on port 8000.')
+      setConnectionError('更新失败，尚未收到新的扫描结果；请留意最后成功扫描时间。')
       try {
         const data = await api.fetchCachedScan()
         if (data.signals?.length) {
           setSignals(data.signals as VolSignal[])
-          setLastScanned(data.scanned_at || null)
+          setLastScanned(normalizeScanTimestamp(data.scanned_at) || null)
           setVixBaseline(data.vix_baseline ?? 0)
           setIsStale(Boolean((data as { is_stale?: boolean }).is_stale))
           if (typeof data.market_open === 'boolean') setMarketOpen(data.market_open)
@@ -144,6 +148,7 @@ export function useScanner(): UseScannerReturn {
         /* ignore */
       }
     } finally {
+      requestInFlight.current = false
       setIsLoading(false)
     }
   }, [])
@@ -180,8 +185,9 @@ export function useScanner(): UseScannerReturn {
 
   useEffect(() => {
     const statusTimer = setInterval(() => {
+      setClock(Date.now())
       void refreshMarketStatus()
-    }, 60000)
+    }, 30000)
     return () => clearInterval(statusTimer)
   }, [refreshMarketStatus])
 
@@ -192,12 +198,31 @@ export function useScanner(): UseScannerReturn {
     }
     if (!autoRefresh || refreshIntervalMs <= 0) return
     timerRef.current = setInterval(() => {
-      void runScan()
+      if (api.isStaticDataMode) void loadCached()
+      else void runScan()
     }, refreshIntervalMs)
     return () => {
       if (timerRef.current) clearInterval(timerRef.current)
     }
-  }, [autoRefresh, refreshIntervalMs, runScan])
+  }, [autoRefresh, refreshIntervalMs, runScan, loadCached])
+
+  useEffect(() => {
+    if (!api.isStaticDataMode) return
+    const refresh = () => {
+      setClock(Date.now())
+      void refreshMarketStatus()
+      void loadCached()
+    }
+    window.addEventListener('focus', refresh)
+    window.addEventListener('online', refresh)
+    const onVisible = () => { if (document.visibilityState === 'visible') refresh() }
+    if (typeof document !== 'undefined') document.addEventListener('visibilitychange', onVisible)
+    return () => {
+      window.removeEventListener('focus', refresh)
+      window.removeEventListener('online', refresh)
+      if (typeof document !== 'undefined') document.removeEventListener('visibilitychange', onVisible)
+    }
+  }, [loadCached, refreshMarketStatus])
 
   return {
     signals,
@@ -215,7 +240,7 @@ export function useScanner(): UseScannerReturn {
     clearConnectionError,
     marketOpen,
     refreshMarketStatus,
-    isStale,
+    isStale: isStale || isSnapshotStale(lastScanned, clock),
     restoreFromStorage,
     retryTicker,
   }

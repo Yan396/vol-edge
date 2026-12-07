@@ -124,7 +124,10 @@ Netlify mirror: `https://vol-edge-dashboard-yuehan.netlify.app/`
 - GitHub Pages hosts the Vite frontend from `frontend/dist`.
 - GitHub Actions runs the Python scanner on a weekday cron.
 - Netlify Blobs stores the shared cloud watchlist behind the `/api/vol-edge-config` function.
-- With movement alerts enabled, the workflow scans about every 30 minutes during weekday monitoring hours; the regular end-of-day scan still runs at 21:30 UTC.
+- The intraday scheduler probes every five minutes in `America/New_York` time, starting just after the 09:30 open. Scans run when the current session's snapshot is at least 12 minutes old (normally about every 15 minutes), independently of notification settings. A queued run checks the actual clock again; DST, pre-open snapshots, duplicates and invalid timestamps are handled. The regular end-of-day scan remains at 21:30 UTC.
+- GitHub scheduled events can be delayed or dropped by the provider. This is a target cadence, not a precise timer or live market feed. The page polls for new snapshots every minute by default and on return/focus/reconnection. During an open session, missing/current-session-invalid or >30-minute-old data is hidden instead of continuing to show old BUY/SELL signals. Closed-session data is explicitly labeled historical.
+- Desktop browsers use the same full set of table columns. Narrow desktop windows scroll horizontally rather than silently hiding GARCH RV, position size, earnings or expiry at screen-width breakpoints. Mobile keeps the card view.
+- `build-info.json` records the non-secret deployed commit and layout version for comparing Windows localhost with the hosted site.
 - The scanner writes `frontend/public/data/*.json` before the frontend build.
 - The Pages site reads `/vol-edge/data/cache.json` in static mode.
 - When Netlify credentials are configured, the same workflow rebuilds for the root path and updates the Netlify mirror from the same scan.

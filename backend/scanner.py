@@ -4,7 +4,7 @@ scanner.py — Vol Edge computation engine
 import time
 import warnings
 from dataclasses import dataclass, field
-from datetime import datetime
+from datetime import datetime, timezone
 import json
 from pathlib import Path
 from typing import Any, Callable, Optional
@@ -374,7 +374,7 @@ def build_signal(
     notes = []
     price = get_last_price(ticker)
 
-    iv_timestamp = datetime.now().isoformat()
+    iv_timestamp = datetime.now(timezone.utc).isoformat()
     atm_iv: Optional[float] = None
     skew_25d: float = 0.0
     expiry: str = "N/A"
@@ -510,7 +510,7 @@ def build_signal(
         earnings_flag=earn_flag, expiry=expiry,
         persistence=persistence, iv_source=iv_source,
         iv_timestamp=iv_timestamp,
-        timestamp=datetime.now().isoformat(),
+        timestamp=datetime.now(timezone.utc).isoformat(),
         notes=notes,
     )
 
@@ -527,7 +527,7 @@ def run_scanner(tickers: list, use_ibkr: bool = False) -> dict:
     return {
         "signals": results,
         "vix_baseline": vix_baseline,
-        "scanned_at": datetime.now().isoformat(),
+        "scanned_at": datetime.now(timezone.utc).isoformat(),
         "count": len(results),
     }
 
