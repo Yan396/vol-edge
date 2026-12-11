@@ -92,7 +92,7 @@ export default function App() {
   const [detailSignal, setDetailSignal] = useState<VolSignal | null>(null)
   const [detailLoading, setDetailLoading] = useState(false)
   const [detailTab, setDetailTab] = useState<'overview' | 'stop' | 'earnings' | 'momentum'>('overview')
-  const [volRows, setVolRows] = useState<{ date: string; atm_iv: number; garch_rv: number }[]>([])
+  const [volRows, setVolRows] = useState<{ date: string; atm_iv: number | null; garch_rv: number | null }[]>([])
   const [edgePts, setEdgePts] = useState<{ scanned_at: string; net_edge: number | null }[]>([])
   const [earningsPlay, setEarningsPlay] = useState<EarningsPlayData | null>(null)
   const [momentumBuy, setMomentumBuy] = useState<MomentumBuyData | null>(null)
@@ -161,7 +161,7 @@ export default function App() {
     try {
       const [sig, series, hist, ern, mom, momHist] = await Promise.all([
         scanSingle(t),
-        api.fetchVolSeries(t, 30),
+        api.fetchVolSeries(t, 30).catch(() => ({ dates: [], atm_iv: [], garch_rv: [] })),
         api.fetchEdgeHistory(t, 20),
         api.fetchEarningsPlay(t).catch(() => null),
         api.fetchMomentumBuy(t).catch(() => null),
@@ -170,8 +170,8 @@ export default function App() {
       setDetailSignal(sig)
       const rows = series.dates.map((d, i) => ({
         date: d,
-        atm_iv: series.atm_iv[i] ?? 0,
-        garch_rv: series.garch_rv[i] ?? 0,
+        atm_iv: series.atm_iv[i] ?? null,
+        garch_rv: series.garch_rv[i] ?? null,
       }))
       setVolRows(rows)
       setEdgePts(hist.points)
@@ -181,7 +181,7 @@ export default function App() {
       const localPts = loadMomentumHistoryLocal(t)
       const merged = [...localPts, ...backendPts].slice(-50)
       setMomentumHistory(merged)
-      if (mom) {
+      if (mom && mom.ivp != null) {
         saveMomentumHistoryLocal(t, {
           timestamp: new Date().toISOString(),
           entry_score: mom.entry_score,
@@ -218,10 +218,10 @@ export default function App() {
           straddle_cost_dollar: 0,
           breakeven_up: 0,
           breakeven_down: 0,
-          garch_rv: 0,
-          spread_iv_rv: 0,
+          garch_rv: null,
+          spread_iv_rv: null,
           vix_baseline: 0,
-          net_edge: 0,
+          net_edge: null,
           kelly_f: 0,
           half_kelly: 0,
           ou_multiplier: 0,
@@ -267,7 +267,7 @@ export default function App() {
   }
 
   const hedge = useMemo(() => {
-    if (!detailSignal || !detailSignal.atm_iv) return null
+    if (!detailSignal || !detailSignal.atm_iv || detailSignal.net_edge == null) return null
     const spreadDelta = (detailSignal.net_edge / detailSignal.atm_iv) * 10
     const spreadPctAbs = Math.abs(spreadDelta)
     const spreadFrac = Math.max(0, spreadPctAbs / 100)
@@ -540,7 +540,7 @@ export default function App() {
                       label="IV − RV spread"
                       value={detailSignal.spread_iv_rv}
                       unit="%"
-                      trend={detailSignal.spread_iv_rv >= 0 ? 'positive' : 'negative'}
+                      trend={detailSignal.spread_iv_rv == null ? 'neutral' : detailSignal.spread_iv_rv >= 0 ? 'positive' : 'negative'}
                     />
                     <TickerCard label="VIX baseline" value={detailSignal.vix_baseline} unit="%" />
                     <TickerCard
@@ -548,7 +548,7 @@ export default function App() {
                       value={detailSignal.net_edge}
                       unit="%"
                       trend={
-                        detailSignal.net_edge >= sellTh
+                        detailSignal.net_edge == null ? 'neutral' : detailSignal.net_edge >= sellTh
                           ? 'positive'
                           : detailSignal.net_edge <= buyTh
                             ? 'negative'
@@ -559,7 +559,7 @@ export default function App() {
                     <TickerCard
                       label={`Suggested $ (portfolio ${portfolio.toLocaleString()})`}
                       value={
-                        portfolio > 0
+                        portfolio > 0 && detailSignal.net_edge != null
                           ? `$${((portfolio * (detailSignal.final_size_pct ?? 0)) / 100).toLocaleString(undefined, { maximumFractionDigits: 0 })}`
                           : '—'
                       }
@@ -951,12 +951,13 @@ export default function App() {
                       </span>
                     </div>
                     <div className="h-2 overflow-hidden rounded bg-white/[0.06]">
-                      <div className="h-full bg-sky-400" style={{ width: `${clamp01(momentumBuy.ivr)}%` }} />
+                      <div className="h-full bg-sky-400" style={{ width: `${clamp01(momentumBuy.ivr ?? 0)}%` }} />
                     </div>
                     <div className="mt-2 text-xs text-gray-300">{momentumBuy.iv_advice}</div>
                     <div className="mt-1 font-mono text-xs text-gray-400">
-                      You are paying {momentumBuy.ivp.toFixed(1)}th percentile IV — {momentumBuy.ivp.toFixed(1)}%
-                      of the time options were cheaper than today.
+                      {momentumBuy.ivp == null
+                        ? 'IV 百分位不可用，未评级。'
+                        : `IVP ${momentumBuy.ivp.toFixed(1)}%（以历史实现波动率估算）`}
                     </div>
                   </div>
 

@@ -119,7 +119,7 @@ function withLiveStaticStatus(cached: ScanResult): ScanResult {
   const signals = cached.signals.map((signal) => ({
     ...signal,
     timestamp: normalizeScanTimestamp(signal.timestamp),
-    iv_timestamp: normalizeScanTimestamp(signal.iv_timestamp),
+    iv_timestamp: signal.iv_timestamp ? normalizeScanTimestamp(signal.iv_timestamp) : null,
   }))
 
   return {
@@ -146,10 +146,10 @@ export function emptySignal(ticker: string): VolSignal {
     straddle_cost_dollar: 0,
     breakeven_up: 0,
     breakeven_down: 0,
-    garch_rv: 0,
-    spread_iv_rv: 0,
+    garch_rv: null,
+    spread_iv_rv: null,
     vix_baseline: 0,
-    net_edge: 0,
+    net_edge: null,
     signal: 'NO_DATA',
     kelly_f: 0,
     half_kelly: 0,
@@ -209,8 +209,8 @@ export async function fetchVolSeries(symbol: string, days = 30) {
     const date = (sig.iv_timestamp || sig.timestamp || new Date().toISOString()).slice(0, 10)
     return {
       dates: [date],
-      atm_iv: [sig.atm_iv ?? 0],
-      garch_rv: [sig.garch_rv ?? 0],
+      atm_iv: [sig.atm_iv ?? null],
+      garch_rv: [sig.garch_rv ?? null],
       iv_note: 'static_latest_scan',
     }
   }
@@ -401,8 +401,8 @@ export async function fetchMomentumBuy(symbol: string): Promise<MomentumBuyData>
       iv_grade: sig.iv_grade || 'N/A',
       iv_color: String(sig.iv_grade || '').startsWith('A') ? 'teal' : 'gray',
       iv_advice: 'Static snapshot from the latest GitHub Actions scan.',
-      ivr: sig.ivr ?? 0,
-      ivp: sig.ivp ?? 0,
+      ivr: sig.ivr ?? null,
+      ivp: sig.ivp ?? null,
       atm_iv: sig.atm_iv ?? 0,
       momentum_score: sig.momentum_score ?? 50,
       direction: 'NEUTRAL',

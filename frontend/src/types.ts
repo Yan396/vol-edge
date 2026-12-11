@@ -12,10 +12,10 @@ export interface VolSignal {
   straddle_cost_dollar: number
   breakeven_up: number
   breakeven_down: number
-  garch_rv: number
-  spread_iv_rv: number
+  garch_rv: number | null
+  spread_iv_rv: number | null
   vix_baseline: number
-  net_edge: number
+  net_edge: number | null
   signal: 'SELL_VOL' | 'BUY_VOL' | 'NEUTRAL' | 'NO_DATA' | string
   kelly_f: number
   half_kelly: number
@@ -27,7 +27,7 @@ export interface VolSignal {
   expiry: string
   persistence: number
   iv_source: 'ibkr' | 'yfinance' | 'error' | string
-  iv_timestamp?: string
+  iv_timestamp?: string | null
   timestamp: string
   notes: string[]
   error?: string
@@ -107,8 +107,8 @@ export interface MomentumBuyData {
   iv_grade: string
   iv_color: 'teal' | 'yellow' | 'orange' | 'red' | string
   iv_advice: string
-  ivr: number
-  ivp: number
+  ivr: number | null
+  ivp: number | null
   atm_iv: number
   momentum_score: number
   direction: string

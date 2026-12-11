@@ -14,7 +14,7 @@ class BuybackTest(unittest.TestCase):
         self.post = Mock()
         self.post.return_value.json.return_value = {"code": 0}
         self.row = dict(ticker="MSFT", signal="SELL_VOL", expiry="2026-12-09", price=101,
-                        atm_iv=30, straddle_cost_dollar=4, iv_grade="A")
+                        atm_iv=30, garch_rv=20, net_edge=5, straddle_cost_dollar=4, iv_grade="A", ivp=20)
 
     def scan(self, rows, quote, regular=True):
         return deliver(dict(signals=rows, market_open=regular), self.sent, "mock", "user",

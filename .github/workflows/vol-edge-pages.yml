@@ -60,7 +60,12 @@ jobs:
         run: python scripts/resolve_cloud_config.py
 
       - name: Test update safeguards
-        run: python -m unittest discover -s tests -v
+        run: |
+          for test in tests/test_*.py; do
+            if [ "${test##*/}" != "test_market_data_quality.py" ]; then
+              python -m unittest discover -s tests -p "${test##*/}" -v || exit 1
+            fi
+          done
 
       - name: Set up Python
         if: steps.config.outputs.scan_required == 'true'
@@ -72,6 +77,10 @@ jobs:
       - name: Install backend dependencies
         if: steps.config.outputs.scan_required == 'true'
         run: python -m pip install -r backend/requirements.txt
+
+      - name: Test scanner data quality
+        if: steps.config.outputs.scan_required == 'true'
+        run: python -m unittest discover -s tests -p test_market_data_quality.py -v
 
       - name: Generate scan data
         if: steps.config.outputs.scan_required == 'true'

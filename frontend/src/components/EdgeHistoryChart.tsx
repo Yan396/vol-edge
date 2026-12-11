@@ -42,7 +42,7 @@ export function EdgeHistoryChart({
             minute: '2-digit',
           })
         : `#${i + 1}`,
-    net_edge: p.net_edge ?? 0,
+    net_edge: p.net_edge,
     fill:
       (p.net_edge ?? 0) >= sellThreshold
         ? '#FF4D6D'

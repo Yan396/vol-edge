@@ -76,9 +76,9 @@ Invoke-WebRequest http://127.0.0.1:8000/api/scan/cached -UseBasicParsing
 | **25Δ skew** | Proxy using OTM put vs call IV — put-heavy vs call-heavy flow bias. |
 | **Persistence (α+β)** | GARCH sum; higher values mean shocks decay more slowly (use as a rough “memory” read, not a trade signal alone). |
 
-## Yahoo Finance rate limits
+## Missing market data
 
-If **Price** and **ATM IV** show as **0** while **GARCH RV** still has numbers, you are almost certainly hitting Yahoo’s **Too Many Requests (429)** throttle. The backend now **scans tickers one-by-one with short pauses** and **retries with backoff** on rate limits. If it still happens: wait a few minutes, reduce the watchlist size, or switch **IBKR mode** for IV/spot when the gateway is running.
+An options chain can load without usable near-ATM quotes. The scanner ignores placeholder IV and requires positive, uncrossed quotes on both legs. It checks nearby strikes (within 5% of spot), up to three nearby expirations, and retries Yahoo once. Local IBKR mode can use its connected gateway during market hours; cloud scans do not have that gateway. Without a valid IV or GARCH forecast, the row shows `NO_DATA` with no net edge. Without enough history, IVP and the affordability grade are unavailable; incomplete rows never get a Grade A alert. IVP compares current IV against historical realized volatility, not against a paid history of option IV.
 
 ## Charts note
 
