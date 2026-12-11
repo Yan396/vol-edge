@@ -7,6 +7,10 @@ from datetime import datetime, time
 from pathlib import Path
 from zoneinfo import ZoneInfo
 
+if __package__:
+    from .scan_validation import grade_a, usable_signal
+else:
+    from scan_validation import grade_a, usable_signal
 
 SNAPSHOT = Path("frontend/public/data/cache.json")
 LEDGER = Path(".vol-edge-alerts/sent.json")
@@ -86,10 +90,7 @@ def deliver(scan, sent, webhook, member, quote=verified_straddle, post=None, pos
     for row in scan["signals"]:
         ticker = row["ticker"]
         signal = row.get("signal")
-        if signal not in {"SELL_VOL", "BUY_VOL", "NEUTRAL"}:
-            continue
-        if not all(isinstance(row.get(k), (float, int)) and math.isfinite(row[k])
-                   and row[k] > 0 for k in ("price", "atm_iv")):
+        if not usable_signal(row):
             continue
         seen = f"sell-seen|{ticker}"
         active = f"sell-active|{ticker}"
@@ -106,7 +107,7 @@ def deliver(scan, sent, webhook, member, quote=verified_straddle, post=None, pos
             continue
         if signal == "SELL_VOL":
             key = active
-        elif signal == "BUY_VOL" and str(row.get("iv_grade", "")).startswith("A"):
+        elif signal == "BUY_VOL" and grade_a(row):
             key = f"{ticker}|{expiry}"
         else:
             continue

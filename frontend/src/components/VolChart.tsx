@@ -12,8 +12,8 @@ import {
 
 export type VolRow = {
   date: string
-  atm_iv: number
-  garch_rv: number
+  atm_iv: number | null
+  garch_rv: number | null
 }
 
 export function VolChart({ data }: { data: VolRow[] }) {

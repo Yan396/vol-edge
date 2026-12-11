@@ -14,7 +14,7 @@ ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
 
 from backend import main as api  # noqa: E402
-from scripts.scan_validation import validate_scan  # noqa: E402
+from scripts.scan_validation import grade_a, usable_signal, validate_scan  # noqa: E402
 
 
 PUBLIC_DATA_DIR = ROOT / "frontend" / "public" / "data"
@@ -100,7 +100,7 @@ def movement_alert_lines(previous_scan: dict[str, Any], scan: dict[str, Any], in
             continue
         ticker = str(row.get("ticker", "")).upper()
         previous = previous_rows.get(ticker)
-        if not ticker or not previous:
+        if not ticker or not previous or not usable_signal(previous) or not usable_signal(row):
             continue
 
         reasons: list[str] = []
@@ -122,9 +122,7 @@ def movement_alert_lines(previous_scan: dict[str, Any], scan: dict[str, Any], in
             if abs(price_change) >= 3:
                 reasons.append(f"价格变化 {price_change:+.1f}%")
 
-        previous_grade = str(previous.get("iv_grade") or "").strip().upper()[:1]
-        current_grade = str(row.get("iv_grade") or "").strip().upper()[:1]
-        if include_grade_a and current_grade == "A" and previous_grade != "A":
+        if include_grade_a and grade_a(row) and not grade_a(previous):
             reasons.append("IV$ 新晋 Grade A")
 
         if reasons:
@@ -228,6 +226,11 @@ async def run() -> None:
         valid_count = validate_scan(scan, tickers)
         scan["scanned_at"] = datetime.now(timezone.utc).isoformat()
         scan["is_stale"] = False
+        scan["valid_count"] = valid_count
+        scan["failed_count"] = len(tickers) - valid_count
+        for row in scan["signals"]:
+            if not usable_signal(row) or row.get("ivp") is None:
+                print(f"Data incomplete for {row['ticker']}: {'; '.join(row.get('notes') or ['SCAN_UNAVAILABLE'])}")
 
         if settings.get("alert_mode") and webhook and isinstance(previous_cache, dict):
             movement_lines = movement_alert_lines(

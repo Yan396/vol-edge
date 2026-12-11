@@ -1,5 +1,6 @@
 import asyncio
 import json
+import math
 import os
 from datetime import datetime, timezone
 from typing import Any, Optional
@@ -12,6 +13,7 @@ from fastapi.middleware.cors import CORSMiddleware
 from pydantic import BaseModel
 
 from backend import scanner
+from scripts.scan_validation import grade_a, usable_signal
 
 load_dotenv()
 
@@ -135,7 +137,7 @@ def apply_scanner_globals(settings: dict[str, Any]) -> None:
 def _normalize_vix_baseline(v: Any) -> float:
     try:
         val = float(v)
-        if val < 0 or val > 20:
+        if not math.isfinite(val) or val < 0 or val > 20:
             return 5.17
         return round(val, 2)
     except Exception:
@@ -261,8 +263,9 @@ def _append_scan_history(scan: dict[str, Any]) -> None:
 
 def _push_feishu(scan: dict[str, Any], webhook_url: str) -> None:
     lines = ["**Vol Edge Dashboard — scan**\n"]
+    rows = [s for s in scan.get("signals", []) if isinstance(s, dict)]
     signals = sorted(
-        [s for s in scan.get("signals", []) if isinstance(s, dict)],
+        [s for s in rows if usable_signal(s)],
         key=lambda x: -(x.get("net_edge") or 0),
     )
     for s in signals:
@@ -270,6 +273,9 @@ def _push_feishu(scan: dict[str, Any], webhook_url: str) -> None:
         ne = s.get("net_edge")
         sig = s.get("signal", "")
         lines.append(f"**{ticker}** | edge {ne} | {sig}")
+    missing = [str(s.get("ticker", "?")) for s in rows if not usable_signal(s)]
+    if missing:
+        lines.append(f"数据未齐（不生成信号）：{', '.join(missing)}")
     body = {"msg_type": "text", "content": {"text": "\n".join(lines)}}
     try:
         requests.post(webhook_url, json=body, timeout=10)
@@ -279,7 +285,7 @@ def _push_feishu(scan: dict[str, Any], webhook_url: str) -> None:
 
 def _push_feishu_iv_a(scan: dict[str, Any], webhook_url: str) -> None:
     signals = [s for s in scan.get("signals", []) if isinstance(s, dict)]
-    iv_a = [s for s in signals if str(s.get("iv_grade", "")).strip().upper().startswith("A")]
+    iv_a = [s for s in signals if grade_a(s)]
     if not iv_a:
         return
     lines = ["💎 Vol Edge Dashboard — IV$ Grade A"]
@@ -307,7 +313,7 @@ def _push_feishu_alert(webhook_url: str, msg: str) -> bool:
 
 
 def _to_signal(net_edge: float, atm_iv: float, garch_rv: float) -> str:
-    if atm_iv <= 0 or garch_rv <= 0:
+    if not scanner.positive(atm_iv) or not scanner.positive(garch_rv) or not math.isfinite(net_edge):
         return "NO_DATA"
     if net_edge >= scanner.EDGE_SELL_THRESHOLD:
         return "SELL_VOL"
@@ -562,13 +568,13 @@ async def api_ticker_momentum_buy(symbol: str):
             symbol.upper(),
             float(sig.get("price") or 0),
             float(sig.get("atm_iv") or 0),
-            float(sig.get("ivr") or 0),
-            float(sig.get("ivp") or 0),
+            sig.get("ivr"),
+            sig.get("ivp"),
             False,
         )
         analysis["ticker"] = symbol.upper()
-        analysis["ivr"] = float(sig.get("ivr") or 0)
-        analysis["ivp"] = float(sig.get("ivp") or 0)
+        analysis["ivr"] = sig.get("ivr")
+        analysis["ivp"] = sig.get("ivp")
         analysis["atm_iv"] = float(sig.get("atm_iv") or 0)
         return analysis
     except Exception as e:
@@ -687,7 +693,7 @@ async def api_alerts_check():
             continue
         prev_signal = str(row.get("signal") or "NO_DATA")
         garch_rv = float(row.get("garch_rv") or 0)
-        if garch_rv <= 0:
+        if not scanner.positive(garch_rv):
             continue
 
         checked += 1
@@ -699,17 +705,17 @@ async def api_alerts_check():
             except Exception:
                 continue
 
-        if atm_iv <= 0:
+        if not scanner.positive(atm_iv) or atm_iv < 0.5:
             continue
         try:
             ivr, ivp = await loop.run_in_executor(None, scanner.calculate_ivr_ivp, ticker, atm_iv)
         except Exception:
-            ivr, ivp = 0.0, 0.0
+            ivr, ivp = None, None
 
         spread = round(atm_iv - garch_rv, 2)
         net_edge = round(spread - vix_baseline, 2)
         new_signal = _to_signal(net_edge, atm_iv, garch_rv)
-        new_iv_label = scanner.iv_grade_from_ivp(ivp)
+        new_iv_label = scanner.iv_grade_from_ivp(ivp) if scanner.valid_ivp(ivp) else "N/A"
         new_iv_letter = new_iv_label.strip()[:1].upper()
         prev_iv_letter = _cached_iv_grade_letter(row.get("iv_grade"))
 
@@ -728,7 +734,7 @@ async def api_alerts_check():
             if should_flip_alert:
                 parts.append(
                     f"🚨 {ticker} signal flipped to {new_signal} | "
-                    f"Edge: {net_edge:.2f}% | IVP: {ivp:.1f}%"
+                    f"Edge: {net_edge:.2f}% | IVP: {f'{ivp:.1f}%' if ivp is not None else '不可用'}"
                 )
             if iv_a_promotion:
                 parts.append(
@@ -744,8 +750,8 @@ async def api_alerts_check():
             row["net_edge"] = net_edge
             row["spread_iv_rv"] = spread
             row["atm_iv"] = round(atm_iv, 2)
-            row["ivr"] = round(ivr, 1)
-            row["ivp"] = round(ivp, 1)
+            row["ivr"] = round(ivr, 1) if ivr is not None else None
+            row["ivp"] = round(ivp, 1) if ivp is not None else None
             row["iv_grade"] = new_iv_label
             row["timestamp"] = datetime.now().isoformat()
 

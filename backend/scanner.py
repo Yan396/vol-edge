@@ -1,6 +1,7 @@
 """
 scanner.py — Vol Edge computation engine
 """
+import math
 import time
 import warnings
 from dataclasses import dataclass, field
@@ -34,8 +35,9 @@ def yf_retry(fn: Callable[[], Any], retries: int = 5, base_sleep: float = 1.5) -
             return fn()
         except (YFRateLimitError, TimeoutError, ConnectionError, OSError) as e:
             last_exc = e
-            delay = base_sleep * (2**attempt)
-            time.sleep(min(delay, 30.0))
+            if attempt < retries - 1:
+                delay = base_sleep * (2**attempt)
+                time.sleep(min(delay, 30.0))
     if last_exc is not None:
         raise last_exc
 
@@ -49,6 +51,18 @@ def iv_grade_from_ivp(ivp: float) -> str:
     if ivp < 70:
         return "C — Elevated"
     return "D — Expensive"
+
+
+def positive(value: Any) -> bool:
+    return isinstance(value, (int, float)) and not isinstance(value, bool) and math.isfinite(value) and value > 0
+
+
+def valid_ivp(value: Any) -> bool:
+    return isinstance(value, (int, float)) and not isinstance(value, bool) and math.isfinite(value) and 0 <= value <= 100
+
+
+class MarketDataUnavailable(ValueError):
+    """No usable provider data, even if an HTTP request succeeded."""
 
 
 def close_from_hist(hist: pd.DataFrame) -> pd.Series:
@@ -129,10 +143,10 @@ class VolSignal:
     straddle_cost_dollar: float
     breakeven_up: float
     breakeven_down: float
-    garch_rv: float
-    spread_iv_rv: float
+    garch_rv: Optional[float]
+    spread_iv_rv: Optional[float]
     vix_baseline: float
-    net_edge: float
+    net_edge: Optional[float]
     signal: str             # "SELL_VOL" | "BUY_VOL" | "NEUTRAL" | "NO_DATA"
     kelly_f: float
     half_kelly: float
@@ -144,7 +158,7 @@ class VolSignal:
     expiry: str
     persistence: float      # GARCH alpha+beta (model quality indicator)
     iv_source: str          # "ibkr" or "yfinance"
-    iv_timestamp: str
+    iv_timestamp: Optional[str]
     timestamp: str
     notes: list = field(default_factory=list)
 
@@ -200,86 +214,116 @@ def get_dynamic_vix_baseline() -> float:
         return 5.17
 
 
-def gjr_garch_forecast(ticker: str, horizon: int = FORECAST_HORIZON):
-    """Returns (annualized_rv_pct, persistence)"""
-    def _dl():
-        return yf.download(ticker, period="2y", interval="1d", progress=False)
+def load_price_history(ticker: str) -> pd.DataFrame:
+    def fetch():
+        return yf.Ticker(ticker).history(period="2y", auto_adjust=True, timeout=8)
 
-    hist = yf_retry(_dl)
-    if hist.empty or len(hist) < 100:
-        raise ValueError(f"Insufficient data for {ticker}")
-    close = close_from_hist(hist)
-    returns = 100 * close.pct_change().dropna()
-    try:
-        model = arch_model(returns, vol="Garch", p=1, o=1, q=1, dist="skewt", rescale=True)
-        res = model.fit(disp="off", show_warning=False)
-        alpha = res.params.get("alpha[1]", 0)
-        beta  = res.params.get("beta[1]", 0)
-        gamma = res.params.get("gamma[1]", 0)
-        persistence = alpha + beta + 0.5 * gamma
-    except Exception:
-        model = arch_model(returns, vol="Garch", p=1, q=1, rescale=True)
-        res = model.fit(disp="off", show_warning=False)
-        alpha = res.params.get("alpha[1]", 0)
-        beta  = res.params.get("beta[1]", 0)
-        persistence = alpha + beta
-
-    fc = res.forecast(horizon=horizon, reindex=False)
-    daily_var = fc.variance.values[-1, :].mean()
-    scale = res.scale if hasattr(res, "scale") else 1.0
-    daily_var_rescaled = daily_var / (scale ** 2)
-    annualized_rv = np.sqrt(daily_var_rescaled * 252)
-    return round(float(annualized_rv), 2), round(float(persistence), 3)
+    for attempt in range(2):
+        try:
+            history = yf_retry(fetch, retries=2, base_sleep=0.75)
+            if not history.empty and not close_from_hist(history).empty:
+                return history
+        except (TimeoutError, ConnectionError, OSError, YFRateLimitError):
+            if attempt:
+                raise
+        if not attempt:
+            time.sleep(0.75)
+    raise MarketDataUnavailable("Price history unavailable")
 
 
-def get_iv_yfinance(ticker: str, dte_target: int = 12):
-    """Returns (atm_iv_pct, skew_25d_pct, expiry_str)"""
+def gjr_garch_forecast(ticker: str, horizon: int = FORECAST_HORIZON, *, history=None):
+    """Return annualized RV and persistence; retry the entire forecast with simple GARCH."""
+    history = load_price_history(ticker) if history is None else history
+    close = close_from_hist(history)
+    returns = (100 * close.pct_change(fill_method=None)).replace([np.inf, -np.inf], np.nan).dropna()
+    if len(returns) < 99:
+        raise MarketDataUnavailable("Fewer than 99 valid daily returns for GARCH")
+    error = None
+    for asymmetry, distribution in ((1, "skewt"), (0, "normal")):
+        try:
+            model = arch_model(returns, vol="Garch", p=1, o=asymmetry, q=1, dist=distribution, rescale=True)
+            res = model.fit(disp="off", show_warning=False)
+            if res.convergence_flag != 0:
+                raise MarketDataUnavailable("GARCH fit did not converge")
+            persistence = float(res.params.get("alpha[1]", 0) + res.params.get("beta[1]", 0)
+                                + 0.5 * res.params.get("gamma[1]", 0))
+            variance = float(res.forecast(horizon=horizon, reindex=False).variance.values[-1, :].mean())
+            scale = float(res.scale)
+            if not (positive(variance) and positive(scale) and math.isfinite(persistence)):
+                raise MarketDataUnavailable("GARCH forecast was invalid")
+            rv = round(math.sqrt(variance * 252) / scale, 2)
+            if not positive(rv):
+                raise MarketDataUnavailable("GARCH forecast rounded to zero")
+            return rv, round(persistence, 3)
+        except Exception as exc:
+            error = exc
+    raise MarketDataUnavailable("Both GARCH forecasts failed") from error
+
+
+def quoted_options(frame):
+    fields = ["strike", "bid", "ask", "impliedVolatility"]
+    if frame is None or not set(fields).issubset(frame.columns):
+        return pd.DataFrame(columns=fields)
+    legs = frame[fields].apply(pd.to_numeric, errors="coerce")
+    finite = np.isfinite(legs).all(axis=1)
+    return legs[finite & (legs["strike"] > 0) & (legs["bid"] > 0) & (legs["ask"] >= legs["bid"])
+                & (legs["impliedVolatility"] >= 0.005)].sort_values("strike").drop_duplicates("strike")
+
+
+def get_iv_yfinance(ticker: str, dte_target: int = 12, *, spot: Optional[float] = None):
+    """Use the closest quoted straddle near spot, trying nearby expirations if necessary."""
     tk = yf.Ticker(ticker)
-    spot = get_last_price(ticker)
-    if not spot:
-        raise ValueError(f"No price for {ticker}")
+    exps = list(yf_retry(lambda: tk.options, retries=2, base_sleep=0.75) or ())
+    today = datetime.now(ZoneInfo("America/New_York")).date()
+    days = {e: (datetime.strptime(e, "%Y-%m-%d").date() - today).days for e in exps}
+    candidates = sorted((e for e in days if max(1, dte_target - 9) <= days[e] <= dte_target + 9),
+                        key=lambda e: (abs(days[e] - dte_target), e))[:3]
+    if not candidates:
+        raise MarketDataUnavailable("No listed expiration near the target")
+    failure = None
+    for expiry in candidates:
+        try:
+            chain = yf_retry(lambda: tk.option_chain(expiry), retries=2, base_sleep=0.75)
+        except (ValueError, YFRateLimitError, TimeoutError, ConnectionError, OSError) as exc:
+            failure = exc
+            continue
+        underlying = (chain.underlying or {}).get("regularMarketPrice")
+        chain_spot = underlying if positive(underlying) else spot
+        if not positive(chain_spot):
+            chain_spot = get_last_price(ticker)
+        if not positive(chain_spot):
+            raise MarketDataUnavailable("No valid underlying price")
+        calls, puts = quoted_options(chain.calls), quoted_options(chain.puts)
+        strikes = set(calls["strike"]).intersection(puts["strike"])
+        if not strikes:
+            continue
+        strike = min(strikes, key=lambda k: (abs(k - chain_spot), k))
+        if abs(strike / chain_spot - 1) > 0.05:
+            continue
+        # Retain the original call-IV metric, but require both legs to have usable quotes.
+        atm_iv = calls.set_index("strike").at[strike, "impliedVolatility"] * 100
+        otm_puts = puts[puts["strike"] < chain_spot * 0.95]
+        otm_calls = calls[calls["strike"] > chain_spot * 1.05]
+        skew = (otm_puts.iloc[-1]["impliedVolatility"] - otm_calls.iloc[0]["impliedVolatility"]) * 100 if not (
+            otm_puts.empty or otm_calls.empty) else 0.0
+        return round(float(atm_iv), 2), round(float(skew), 2), expiry.replace("-", "/")
+    raise MarketDataUnavailable("No valid near-ATM quotes across nearby expirations") from failure
 
-    try:
-        exps = list(yf_retry(lambda: tk.options))
-    except Exception:
-        exps = list(tk.options) if tk.options else []
-    if not exps:
-        raise ValueError(f"No listed expiries/options for {ticker}")
-    today = datetime.now()
-    best_exp = min(
-        exps,
-        key=lambda e: abs((datetime.strptime(e, "%Y-%m-%d") - today).days - dte_target),
-    )
 
-    chain = yf_retry(lambda: tk.option_chain(best_exp))
-    calls = chain.calls.dropna(subset=["impliedVolatility"])
-    atm_call = calls.iloc[(calls["strike"] - spot).abs().argsort().iloc[:1]]
-    atm_iv = float(atm_call["impliedVolatility"].values[0]) * 100
-    puts = chain.puts.dropna(subset=["impliedVolatility"])
-    try:
-        otm_put  = puts[puts["strike"] < spot * 0.95].iloc[-1]
-        otm_call = calls[calls["strike"] > spot * 1.05].iloc[0]
-        skew = (float(otm_put["impliedVolatility"]) - float(otm_call["impliedVolatility"])) * 100
-    except Exception:
-        skew = 0.0
-    exp_date = datetime.strptime(best_exp, "%Y-%m-%d")
-    return round(atm_iv, 2), round(skew, 2), exp_date.strftime("%Y/%m/%d")
-
-
-def calculate_ivr_ivp(ticker: str, current_atm_iv: float) -> tuple[float, float]:
+def calculate_ivr_ivp(ticker: str, current_atm_iv: float, *, history=None) -> tuple[float, float]:
     """
     Use 21-day realized vol history as IV proxy to estimate IVR/IVP.
     Returns (ivr_pct, ivp_pct), both rounded to 1 decimal.
     """
-    if current_atm_iv <= 0:
-        return 0.0, 0.0
+    if not positive(current_atm_iv):
+        raise MarketDataUnavailable("ATM IV unavailable")
 
-    hist = yf_retry(lambda: yf.download(ticker, period="1y", interval="1d", progress=False))
-    close = close_from_hist(hist)
-    rv = close.pct_change().rolling(21).std() * np.sqrt(252) * 100
-    rv = rv.dropna().tail(252)
-    if rv.empty:
-        return 0.0, 0.0
+    history = load_price_history(ticker) if history is None else history
+    close = close_from_hist(history).tail(252)
+    rv = close.pct_change(fill_method=None).rolling(21).std() * np.sqrt(252) * 100
+    rv = rv.replace([np.inf, -np.inf], np.nan).dropna()
+    if len(rv) < 60:
+        raise MarketDataUnavailable("Fewer than 60 valid historical volatility observations for IVP")
 
     min_rv = float(rv.min())
     max_rv = float(rv.max())
@@ -295,7 +339,8 @@ def calculate_ivr_ivp(ticker: str, current_atm_iv: float) -> tuple[float, float]
 
 
 def get_iv_ibkr(ticker: str, dte_target: int = 12):
-    """IBKR real-time IV. Falls back to yfinance on any error."""
+    """IBKR real-time IV; the caller owns fallback and source attribution."""
+    ib = None
     try:
         from ib_insync import IB, Stock, Option, util
         util.logToConsole(False)
@@ -305,8 +350,7 @@ def get_iv_ibkr(ticker: str, dte_target: int = 12):
         ib.qualifyContracts(stock)
         ticker_data = ib.reqTickers(stock)
         spot = ticker_data[0].marketPrice() if ticker_data else None
-        if not spot or spot <= 0:
-            ib.disconnect()
+        if not positive(spot):
             raise ValueError("No spot")
         chains = ib.reqSecDefOptParams(stock.symbol, "", stock.secType, stock.conId)
         if not chains:
@@ -329,20 +373,23 @@ def get_iv_ibkr(ticker: str, dte_target: int = 12):
                 ib.qualifyContracts(opt)
                 tickers = ib.reqTickers(opt)
                 if tickers and tickers[0].modelGreeks:
-                    return tickers[0].modelGreeks.impliedVol * 100
+                    value = tickers[0].modelGreeks.impliedVol
+                    return value * 100 if positive(value) else None
             except Exception:
                 pass
             return None
 
-        atm_iv   = get_opt_iv(atm_strike, "C") or 0
+        atm_iv   = get_opt_iv(atm_strike, "C")
+        if not positive(atm_iv):
+            raise MarketDataUnavailable("No usable IBKR ATM quote")
         put_iv   = get_opt_iv(round(spot * 0.90 / 5) * 5, "P")
         call_iv  = get_opt_iv(round(spot * 1.10 / 5) * 5, "C")
         skew = (put_iv - call_iv) if (put_iv and call_iv) else 0.0
-        ib.disconnect()
         exp_str = datetime.strptime(expiry, "%Y%m%d").strftime("%Y/%m/%d")
         return round(atm_iv, 2), round(skew, 2), exp_str
-    except Exception:
-        return get_iv_yfinance(ticker, dte_target)
+    finally:
+        if ib is not None and ib.isConnected():
+            ib.disconnect()
 
 
 def compute_ou_multiplier(spread: float) -> float:
@@ -372,7 +419,19 @@ def build_signal(
     cached_iv_data: Optional[dict] = None,
 ) -> VolSignal:
     notes = []
+    history = None
+    try:
+        history = load_price_history(ticker)
+    except Exception:
+        notes.append("PRICE_HISTORY_UNAVAILABLE")
     price = get_last_price(ticker)
+    if not positive(price) and history is not None:
+        price = float(close_from_hist(history).iloc[-1])
+        if positive(price):
+            notes.append("PRICE_FROM_DAILY_HISTORY")
+    if not positive(price):
+        price = 0.0
+        notes.append("PRICE_UNAVAILABLE")
 
     iv_timestamp = datetime.now(timezone.utc).isoformat()
     atm_iv: Optional[float] = None
@@ -380,86 +439,72 @@ def build_signal(
     expiry: str = "N/A"
     iv_source = "error"
 
-    # First attempt with configured source
-    try:
-        if use_ibkr and not market_open and cached_iv_data:
-            cached_iv = float(cached_iv_data.get("atm_iv") or 0)
-            cached_skew = float(cached_iv_data.get("skew_25d") or 0)
-            cached_expiry = str(cached_iv_data.get("expiry") or "N/A")
-            cached_ts = str(cached_iv_data.get("iv_timestamp") or cached_iv_data.get("timestamp") or "")
-            if cached_iv > 0:
-                atm_iv, skew_25d, expiry = cached_iv, cached_skew, cached_expiry
-                iv_source = "cache_ibkr"
-                iv_timestamp = cached_ts or iv_timestamp
-                notes.append("IBKR_CLOSED_USING_CACHE")
-            else:
-                atm_iv, skew_25d, expiry = get_iv_yfinance(ticker)
-                iv_source = "yfinance"
-        elif use_ibkr:
-            atm_iv, skew_25d, expiry = get_iv_ibkr(ticker)
-            iv_source = "ibkr"
-        else:
-            atm_iv, skew_25d, expiry = get_iv_yfinance(ticker)
-            iv_source = "yfinance"
-    except Exception as e:
-        notes.append(f"IV_ERR:{e}")
-
-    # Retry once with alternate source if IV failed
-    if atm_iv is None or float(atm_iv) <= 0:
+    # Cloud has no broker gateway; never label a Yahoo retry as IBKR.
+    attempts = []
+    if use_ibkr and market_open:
+        attempts.append(("ibkr", lambda: get_iv_ibkr(ticker, FORECAST_HORIZON)))
+    attempts.extend([("yfinance", lambda: get_iv_yfinance(ticker, FORECAST_HORIZON, spot=price))] * 2)
+    for i, (source, fetch) in enumerate(attempts):
+        if i and source == attempts[i - 1][0]:
+            time.sleep(1)
         try:
-            time.sleep(2)
-            if use_ibkr:
-                atm_iv, skew_25d, expiry = get_iv_yfinance(ticker)
-                iv_source = "yfinance"
-            else:
-                atm_iv, skew_25d, expiry = get_iv_ibkr(ticker)
-                iv_source = "ibkr"
-            notes.append("IV_RETRY_OK")
-        except Exception as e:
-            notes.append(f"IV_RETRY_ERR:{e}")
-            atm_iv = None
+            iv, skew, chosen_expiry = fetch()
+            if not positive(iv) or iv < 0.5:
+                raise MarketDataUnavailable("No usable ATM IV")
+            atm_iv, skew_25d, expiry = iv, skew if math.isfinite(skew) else 0.0, chosen_expiry
+            iv_source = source
+            iv_timestamp = datetime.now(timezone.utc).isoformat()
+            if i:
+                notes.append("IV_RETRY_OK")
+            break
+        except Exception as exc:
+            reason = str(exc) if isinstance(exc, MarketDataUnavailable) else type(exc).__name__
+            notes.append(f"IV_{source.upper()}:{reason}")
+    if atm_iv is None:
+        iv_timestamp = None
+        notes.append("ATM_IV_UNAVAILABLE")
 
+    garch_rv, persistence = None, 0.0
     try:
-        garch_rv, persistence = gjr_garch_forecast(ticker)
-    except Exception as e:
-        garch_rv, persistence = 0, 0
-        notes.append(f"GARCH_ERR:{e}")
+        if history is None:
+            raise MarketDataUnavailable("Price history unavailable")
+        rv, alpha_beta = gjr_garch_forecast(ticker, FORECAST_HORIZON, history=history)
+        if not positive(rv):
+            raise MarketDataUnavailable("GARCH forecast was invalid")
+        garch_rv, persistence = rv, alpha_beta
+    except Exception as exc:
+        notes.append(f"GARCH_UNAVAILABLE:{exc if isinstance(exc, MarketDataUnavailable) else type(exc).__name__}")
 
-    try:
-        if atm_iv is not None and float(atm_iv) > 0:
-            ivr, ivp = calculate_ivr_ivp(ticker, float(atm_iv))
-        else:
-            ivr, ivp = None, None
-    except Exception as e:
-        ivr, ivp = None, None
-        notes.append(f"IVR_IVP_ERR:{e}")
+    ivr, ivp = None, None
+    if atm_iv is not None:
+        try:
+            if history is None:
+                raise MarketDataUnavailable("Price history unavailable")
+            rank, percentile = calculate_ivr_ivp(ticker, atm_iv, history=history)
+            if not (valid_ivp(rank) and valid_ivp(percentile)):
+                raise MarketDataUnavailable("Invalid rank or percentile")
+            ivr, ivp = rank, percentile
+        except Exception as exc:
+            notes.append(f"IVP_UNAVAILABLE:{exc if isinstance(exc, MarketDataUnavailable) else type(exc).__name__}")
 
-    try:
-        safe_atm = float(atm_iv) if (atm_iv is not None and atm_iv > 0) else 0.0
-        safe_ivr = float(ivr) if ivr is not None else 0.0
-        safe_ivp = float(ivp) if ivp is not None else 0.0
-        mom = momentum_buy_analysis(ticker, price, safe_atm, safe_ivr, safe_ivp)
-        momentum_score = float(mom.get("momentum_score", 50.0))
-        iv_grade = str(mom.get("iv_grade", "N/A"))
-    except Exception as e:
-        momentum_score = 50.0
-        iv_grade = "N/A"
-        notes.append(f"MOM_ERR:{e}")
+    momentum_score = 50.0
+    iv_grade = iv_grade_from_ivp(ivp) if ivp is not None else "N/A"
+    if atm_iv is not None and ivp is not None and positive(price):
+        try:
+            mom = momentum_buy_analysis(ticker, price, atm_iv, ivr, ivp, history=history)
+            momentum_score = float(mom.get("momentum_score", 50.0))
+        except Exception as exc:
+            notes.append(f"MOM_UNAVAILABLE:{type(exc).__name__}")
 
-    spread_iv_rv = round((float(atm_iv) if atm_iv is not None else 0.0) - garch_rv, 2)
-    net_edge     = round(spread_iv_rv - vix_baseline, 2)
-
-    if atm_iv is None or garch_rv == 0 or np.isnan(net_edge):
-        signal = "NO_DATA"
-    elif net_edge >= EDGE_SELL_THRESHOLD:
-        signal = "SELL_VOL"
-    elif net_edge <= EDGE_BUY_THRESHOLD:
-        signal = "BUY_VOL"
-    else:
-        signal = "NEUTRAL"
-
-    kelly_f, half_kelly = compute_kelly(net_edge, float(atm_iv) if atm_iv is not None else 0.0)
-    ou_mult = compute_ou_multiplier(spread_iv_rv)
+    spread_iv_rv = net_edge = None
+    signal = "NO_DATA"
+    kelly_f = half_kelly = ou_mult = 0.0
+    if positive(price) and atm_iv is not None and garch_rv is not None and math.isfinite(vix_baseline):
+        spread_iv_rv = round(atm_iv - garch_rv, 2)
+        net_edge = round(spread_iv_rv - vix_baseline, 2)
+        signal = "SELL_VOL" if net_edge >= EDGE_SELL_THRESHOLD else "BUY_VOL" if net_edge <= EDGE_BUY_THRESHOLD else "NEUTRAL"
+        kelly_f, half_kelly = compute_kelly(net_edge, atm_iv)
+        ou_mult = compute_ou_multiplier(spread_iv_rv)
     final_size = round(half_kelly * ou_mult / 100, 4) * 100
 
     dte = get_days_to_earnings(ticker)
@@ -707,14 +752,16 @@ def _append_momentum_history(ticker: str, payload: dict) -> None:
 
 
 def momentum_buy_analysis(
-    ticker: str, price: float, atm_iv: float, ivr: float, ivp: float, persist: bool = True
+    ticker: str, price: float, atm_iv: float, ivr: Optional[float], ivp: Optional[float],
+    persist: bool = True, *, history=None,
 ) -> dict:
-    if atm_iv <= 0:
+    if not (positive(atm_iv) and valid_ivp(ivr) and valid_ivp(ivp)):
+        reason = "ATM IV unavailable" if not positive(atm_iv) else "IV percentile unavailable"
         out = {
             "ticker": ticker,
             "iv_grade": "?",
             "iv_color": "gray",
-            "iv_advice": "IV unavailable for this ticker now.",
+            "iv_advice": f"{reason} for this ticker now.",
             "momentum_score": 50.0,
             "direction": "NEUTRAL — no clear momentum",
             "rsi": 50.0,
@@ -726,13 +773,13 @@ def momentum_buy_analysis(
             "iv_score": 0.0,
             "entry_score": 30.0,
             "entry_rating": "Avoid ❌",
-            "strategy_suggestion": "AVOID — IV data unavailable.",
+            "strategy_suggestion": f"Data incomplete — {reason}.",
             "strategy_color": "gray",
             "straddle_note": "",
             "recommended_dte": 30,
             "call_strike": float(round(price * 1.05 / 5) * 5),
             "put_strike": float(round(price * 0.95 / 5) * 5),
-            "strike_note": "IV unavailable — defer directional options entry",
+            "strike_note": "Data incomplete — no directional options setup",
             "option_cost_pct": 0.0,
             "option_cost_dollar": 0.0,
         }
@@ -753,7 +800,7 @@ def momentum_buy_analysis(
         iv_color = "red"
         iv_advice = "IV in top 30% historically. Avoid buying unless strong catalyst."
 
-    hist = yf_retry(lambda: yf.download(ticker, period="3mo", interval="1d", progress=False))
+    hist = load_price_history(ticker).tail(66) if history is None else history.tail(66)
     close = close_from_hist(hist)
     if isinstance(hist.columns, pd.MultiIndex):
         vol = hist["Volume"]
@@ -789,12 +836,7 @@ def momentum_buy_analysis(
     # Volume ratio: project partial-day volume to full-day before compare.
     vol_ratio = 1.0
     try:
-        vol_hist = yf_retry(lambda: yf.download(ticker, period="30d", interval="1d", progress=False))
-        if isinstance(vol_hist.columns, pd.MultiIndex):
-            v = vol_hist["Volume"]
-            vol_series = v.iloc[:, 0].dropna() if isinstance(v, pd.DataFrame) else v.dropna()
-        else:
-            vol_series = vol_hist["Volume"].dropna()
+        vol_series = volume
         if len(vol_series) >= 20:
             avg_volume_20d = float(vol_series.tail(20).mean())
             today_volume = float(vol_series.iloc[-1])

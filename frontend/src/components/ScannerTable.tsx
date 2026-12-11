@@ -10,6 +10,16 @@ import { formatScanTime } from '../scanFreshness'
 
 type SortKey = keyof VolSignal | 'none'
 
+function missingData(row: VolSignal) {
+  if (!row.timestamp) return '等待扫描或行情不可用'
+  return [
+    !(row.price > 0) && '标的价格缺失',
+    !(row.atm_iv != null && row.atm_iv > 0) && '无有效平值期权报价',
+    !(row.garch_rv != null && row.garch_rv > 0) && 'GARCH 预测不可用',
+    row.atm_iv != null && row.ivp == null && 'IV 百分位不可用',
+  ].filter(Boolean).join('；')
+}
+
 export function ScannerTable({
   signals,
   isLoading,
@@ -320,7 +330,7 @@ function MobileRowCard({
           label="净边际"
           value={fmt(row.net_edge)}
           tone={
-            row.net_edge >= 5
+            row.net_edge == null ? 'text-gray-200' : row.net_edge >= 5
               ? 'text-sell'
               : row.net_edge <= -5
                 ? 'text-buy'
@@ -339,6 +349,7 @@ function MobileRowCard({
         />
       </div>
 
+      {missingData(row) && <p className="mt-2 text-xs text-amber-300">{missingData(row)}</p>}
       <div className="mt-3 flex flex-wrap justify-end gap-2">
         {row.earnings_flag && (
           <button
@@ -536,7 +547,7 @@ function Row({
         {fmt(row.spread_iv_rv)}
       </TdTip>
       <TdTip columnId="net_edge" className="px-3 py-2">
-        {Number.isFinite(row.net_edge) ? (
+        {row.net_edge != null && Number.isFinite(row.net_edge) ? (
           <NetEdgeBar v={row.net_edge} />
         ) : (
           <span className="text-xs text-gray-500">—</span>
@@ -548,6 +559,7 @@ function Row({
           earningsFlag={row.earnings_flag}
           ivSource={row.iv_source === 'yfinance' ? 'yfinance' : undefined}
         />
+        {missingData(row) && <div className="mt-1 text-[10px] text-amber-300">{missingData(row)}</div>}
       </TdTip>
       <TdTip columnId="final_size_pct" className="px-3 py-2 font-mono text-xs">
         {fmt(row.final_size_pct)}
